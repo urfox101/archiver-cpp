@@ -24,7 +24,7 @@ constexpr int kExitPartial = 4;
 
 void print_usage() {
     std::cout
-        << "rarc 1.0.0 — Archiver C++20 CLI (壓縮檔命令列工具)\n\n"
+        << "rarc " ARCHIVER_VERSION " — Archiver CLI (壓縮檔命令列工具)\n\n"
         << "Usage: rarc [--json] <command> [args...]\n\n"
         << "Commands:\n"
         << "  l  <archive> [-p password]                              列出內容\n"
@@ -146,7 +146,7 @@ int main(int argc, char** argv) {
         return kExitOk;
     }
     if (args[0] == "-V" || args[0] == "--version") {
-        std::cout << "rarc 1.0.0\n";
+        std::cout << "rarc " ARCHIVER_VERSION "\n";
         return kExitOk;
     }
 

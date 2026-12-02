@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(archiver-cpp VERSION 1.0.0 LANGUAGES C CXX)
+project(archiver-cpp VERSION 1.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -94,6 +94,7 @@ add_library(archiver_core STATIC
     src/core/convert.cpp
     src/core/preview_util.cpp
     src/core/utils.cpp
+    src/core/windows_shell.cpp
 )
 target_compile_features(archiver_core PUBLIC cxx_std_20)
 target_include_directories(archiver_core
@@ -112,7 +113,7 @@ target_link_libraries(archiver_core
         libzstd_static
 )
 if(WIN32)
-    target_link_libraries(archiver_core PRIVATE bcrypt advapi32)
+    target_link_libraries(archiver_core PRIVATE bcrypt advapi32 shell32 shlwapi)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -122,6 +123,7 @@ add_executable(rarc
     src/cli/rarc_main.cpp
 )
 target_compile_features(rarc PRIVATE cxx_std_20)
+target_compile_definitions(rarc PRIVATE ARCHIVER_VERSION="${PROJECT_VERSION}")
 target_link_libraries(rarc PRIVATE archiver_core archiver_warnings)
 
 # ---------------------------------------------------------------------------
@@ -132,11 +134,12 @@ set(ARCHIVER_APP_SOURCES
     src/gui/main.cpp
 )
 if(WIN32)
-    list(APPEND ARCHIVER_APP_SOURCES src/gui/win32_gui.cpp)
+    list(APPEND ARCHIVER_APP_SOURCES src/gui/win32_gui.cpp src/gui/explorer_actions.cpp)
 endif()
 
 add_executable(archiver ${ARCHIVER_APP_SOURCES})
 target_compile_features(archiver PRIVATE cxx_std_20)
+target_compile_definitions(archiver PRIVATE ARCHIVER_VERSION="${PROJECT_VERSION}")
 target_include_directories(archiver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/gui)
 target_link_libraries(archiver PRIVATE archiver_core archiver_warnings)
 if(WIN32)

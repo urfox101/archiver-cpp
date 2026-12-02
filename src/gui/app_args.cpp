@@ -17,6 +17,10 @@ constexpr std::string_view kUsage =
     "  --collect                          aggregate Explorer multi-select paths\n"
     "  --register-shell                   install right-click menu integration\n"
     "  --unregister-shell                 remove right-click menu integration\n"
+#ifdef _WIN32
+    "  --shell-compress <file/folder>     create a new ZIP next to the selected item\n"
+    "  --shell-extract <archive>          extract into a new sibling folder\n"
+#endif
     "  -h, --help                         show this help\n";
 
 }  // namespace

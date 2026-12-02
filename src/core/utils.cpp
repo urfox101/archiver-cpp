@@ -871,29 +871,6 @@ void remove_from(const fs::path& dir, const fs::path& path) {
 // -----------------------------------------------------------------------------
 namespace shell {
 
-std::string generate_windows_reg(std::string_view exe_path) {
-    std::string escaped;
-    for (char c : exe_path) {
-        if (c == '\\') escaped += "\\\\";
-        else escaped.push_back(c);
-    }
-    std::ostringstream oss;
-    oss << "Windows Registry Editor Version 5.00\r\n\r\n";
-    oss << "[HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\Archiver]\r\n"
-        << "\"MUIVerb\"=\"Archiver\"\r\n"
-        << "\"SubCommands\"=\"\"\r\n"
-        << "\"Icon\"=\"" << escaped << ",0\"\r\n\r\n";
-    oss << "[HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\Archiver\\shell\\04_compress]\r\n"
-        << "\"MUIVerb\"=\"加入壓縮檔...\"\r\n"
-        << "[HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\Archiver\\shell\\04_compress\\command]\r\n"
-        << "@=\"\\\"" << escaped << "\\\" --collect --compress \\\"%1\\\"\"\r\n\r\n";
-    oss << "[HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\Archiver\\shell\\07_zip]\r\n"
-        << "\"MUIVerb\"=\"壓縮成同名 .zip\"\r\n"
-        << "[HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\Archiver\\shell\\07_zip\\command]\r\n"
-        << "@=\"\\\"" << escaped << "\\\" --collect --compress-to zip \\\"%1\\\"\"\r\n";
-    return oss.str();
-}
-
 std::string generate_linux_desktop(std::string_view exe_path) {
     std::ostringstream oss;
     oss << "[Desktop Entry]\n"
@@ -944,26 +921,22 @@ std::string generate_macos_quick_action_plist(
     return oss.str();
 }
 
-void register_shell(const fs::path& exe_path) {
 #if !defined(_WIN32)
+void register_shell(const fs::path& exe_path) {
     const char* home = std::getenv("HOME");
     if (!home) throw ArchiverError::io("HOME environment variable not set");
     const fs::path app_dir = fs::path(home) / ".local/share/applications";
     write_text_atomic(app_dir / "archiver.desktop",
                       generate_linux_desktop(path_to_utf8(exe_path)));
-#else
-    (void)exe_path;
-#endif
 }
 
 void unregister_shell() {
-#if !defined(_WIN32)
     const char* home = std::getenv("HOME");
     if (!home) return;
     std::error_code ec;
     fs::remove(fs::path(home) / ".local/share/applications/archiver.desktop", ec);
-#endif
 }
+#endif
 
 }  // namespace shell
 

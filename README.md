@@ -1,13 +1,19 @@
-# Archiver C++20 (`archiver-cpp`)
+# Archiver
 
-**Archiver C++20** 是將 [stevenke1981/Archiver](https://github.com/stevenke1981/Archiver) 以現代 **C++20** 完全重寫並補完優化的跨平台壓縮檔管理工具與命令列套件，支援 **Linux x86_64** 與 **Windows x86_64**。Windows 版將壓縮函式庫與 MinGW 執行期靜態連結，使用 Windows 系統 UCRT。
+**Archiver** 是將 [stevenke1981/Archiver](https://github.com/stevenke1981/Archiver) 以現代 **C++20** 完全重寫並補完優化的跨平台壓縮檔管理工具與命令列套件，支援 **Linux x86_64** 與 **Windows x86_64**。Windows 版將壓縮函式庫與 MinGW 執行期靜態連結，使用 Windows 系統 UCRT。
 
-## 安裝 v1.0.0
+## 安裝 v1.1.0
 
-從 [GitHub Release](https://github.com/urfox101/archiver-cpp/releases/tag/v1.0.0) 下載適用的安裝檔與 `SHA256SUMS.txt`。
+從 [GitHub Release](https://github.com/urfox101/archiver-cpp/releases/tag/v1.1.0) 下載適用的安裝檔與 `SHA256SUMS.txt`。
 
-- **Windows x64** — 執行 `archiver-cpp-1.0.0-windows-x64-setup.exe`，依提示安裝至目前帳戶，在開始功能表開啟 **Archiver C++20**。命令列工具 `rarc.exe` 位於同一安裝目錄。請透過 Windows「已安裝的應用程式」解除安裝。
-- **Ubuntu 22.04 amd64** — 在下載目錄執行 `sudo apt install ./archiver-cpp_1.0.0_amd64.deb`。安裝後，執行 `rarc --version` 確認版本，或用 `rarc --help` 查看指令。解除安裝可執行 `sudo apt remove archiver-cpp`。
+- **Windows x64** — 執行 `archiver-cpp-1.1.0-windows-x64-setup.exe`。安裝程式會先解除安裝已登錄的舊版 Archiver，再將 `archiver.exe` 與 `rarc.exe` 安裝至目前帳戶的 `%LOCALAPPDATA%\Programs\archiver`。移除先前安裝於所有使用者的版本時，Windows 可能要求管理員同意。可從開始功能表開啟 **Archiver**，或透過「已安裝的應用程式」解除安裝。
+- **Ubuntu 22.04 amd64** — 在下載目錄執行 `sudo apt install ./archiver-cpp_1.1.0_amd64.deb`。安裝後，執行 `rarc --version` 確認版本，或用 `rarc --help` 查看指令。解除安裝可執行 `sudo apt remove archiver-cpp`。
+
+### 在 Windows 檔案總管使用
+
+- **壓縮** — 在一個檔案或資料夾上按右鍵，選擇 Archiver 的壓縮指令，即可在旁邊建立 ZIP。
+- **解壓縮** — 在支援的壓縮檔上按右鍵，選擇 Archiver 的解壓縮指令，內容會放入旁邊的新資料夾。Windows 11 可在「顯示其他選項」找到這兩個指令。
+- **開啟壓縮檔** — 選擇「開啟檔案的應用程式」中的 **Archiver**。要讓雙擊一律使用 Archiver，可在 Windows「設定 → 應用程式 → 預設應用程式」依副檔名指定。已選定的預設程式會保留。
 
 ## 相較原版 Rust 專案的補完與優化
 

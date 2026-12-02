@@ -165,6 +165,9 @@ namespace shell {
 
 void register_shell(const std::filesystem::path& exe_path);
 void unregister_shell();
+#ifdef _WIN32
+[[nodiscard]] std::filesystem::path executable_path();
+#endif
 
 }  // namespace shell
 
