@@ -1,0 +1,47 @@
+name: Windows x64 installer
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test-package:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+      - name: Compile Windows Release
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/windows -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DARCHIVER_BUILD_TESTS=OFF \
+            '-DCMAKE_EXE_LINKER_FLAGS=-static -static-libgcc -static-libstdc++ -s'
+          cmake --build build/windows --parallel 4
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          $version = (Select-String '^CMAKE_PROJECT_VERSION:STATIC=(.+)$' build/windows/CMakeCache.txt).Matches.Groups[1].Value
+          if ((& ./build/windows/rarc.exe --version) -ne "rarc $version") { throw 'CLI version disagrees with CMake' }
+          $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if ($compiler) { $iscc = $compiler.Source } else { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DAppVersion=$version" packaging/windows/archiver.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC exited with $LASTEXITCODE" }
+      - name: Install, launch, verify ZIP round trip, and uninstall
+        shell: pwsh
+        run: ./packaging/windows/test-installer.ps1 -Installer (Get-Item dist/*-setup.exe).FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-setup
+          path: dist/*-setup.exe
+          if-no-files-found: error
