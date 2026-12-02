@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(archiver-cpp VERSION 1.1.0 LANGUAGES C CXX)
+project(archiver-cpp VERSION 1.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -131,10 +131,19 @@ target_link_libraries(rarc PRIVATE archiver_core archiver_warnings)
 # ---------------------------------------------------------------------------
 set(ARCHIVER_APP_SOURCES
     src/gui/app_args.cpp
+    src/gui/gui_model.cpp
+    src/gui/icon_pack.cpp
     src/gui/main.cpp
 )
 if(WIN32)
-    list(APPEND ARCHIVER_APP_SOURCES src/gui/win32_gui.cpp src/gui/explorer_actions.cpp)
+    configure_file(src/gui/resources.rc.in "${CMAKE_CURRENT_BINARY_DIR}/resources.rc" @ONLY)
+    list(APPEND ARCHIVER_APP_SOURCES
+        src/gui/svg_renderer.cpp
+        src/gui/win32_dialogs.cpp
+        src/gui/win32_gui.cpp
+        src/gui/explorer_actions.cpp
+        "${CMAKE_CURRENT_BINARY_DIR}/resources.rc"
+    )
 endif()
 
 add_executable(archiver ${ARCHIVER_APP_SOURCES})
@@ -143,7 +152,10 @@ target_compile_definitions(archiver PRIVATE ARCHIVER_VERSION="${PROJECT_VERSION}
 target_include_directories(archiver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/gui)
 target_link_libraries(archiver PRIVATE archiver_core archiver_warnings)
 if(WIN32)
-    target_link_libraries(archiver PRIVATE comctl32 comdlg32 shell32 advapi32 gdi32 user32)
+    target_link_libraries(archiver PRIVATE
+        comctl32 comdlg32 shell32 advapi32 gdi32 user32
+        gdiplus ole32 shlwapi uxtheme windowscodecs
+    )
 endif()
 
 # ---------------------------------------------------------------------------
@@ -156,10 +168,16 @@ if(ARCHIVER_BUILD_TESTS)
 
     add_executable(archiver_unit_tests
         tests/unit/test_core.cpp
+        tests/unit/test_gui_model.cpp
         tests/unit/test_utils.cpp
         src/gui/app_args.cpp
+        src/gui/gui_model.cpp
+        src/gui/icon_pack.cpp
     )
     target_compile_features(archiver_unit_tests PRIVATE cxx_std_20)
+    target_compile_definitions(archiver_unit_tests PRIVATE
+        ARCHIVER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    )
     target_include_directories(archiver_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/gui)
     target_link_libraries(archiver_unit_tests
         PRIVATE

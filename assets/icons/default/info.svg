@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <defs>
+    <linearGradient id="inft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#b65cc4"/>
+      <stop offset="100%" stop-color="#8e3ea0"/>
+    </linearGradient>
+    <linearGradient id="infm" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4c7ae0"/>
+      <stop offset="100%" stop-color="#2f57b2"/>
+    </linearGradient>
+    <linearGradient id="infg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#35a83c"/>
+      <stop offset="100%" stop-color="#167a24"/>
+    </linearGradient>
+    <linearGradient id="infp" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#fff9e6"/>
+      <stop offset="100%" stop-color="#ebd18c"/>
+    </linearGradient>
+    <linearGradient id="infgold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fee066"/>
+      <stop offset="100%" stop-color="#d89218"/>
+    </linearGradient>
+    <linearGradient id="inf_badge" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3b8ef0"/>
+      <stop offset="100%" stop-color="#104ca3"/>
+    </linearGradient>
+  </defs>
+  <g>
+    <path d="M 7.2 30.3 L 18.0 37.3 L 18.0 44.3 L 7.2 37.2 Q 5.8 33.8 7.2 30.3 Z" fill="url(#infp)" stroke="#0b4112" stroke-width="1.1" stroke-linejoin="round"/>
+    <line x1="8.3" y1="33.3" x2="16.8" y2="38.9" stroke="#cbb47a" stroke-width="0.7"/>
+    <line x1="8.3" y1="35.3" x2="16.8" y2="40.9" stroke="#cbb47a" stroke-width="0.7"/>
+    <path d="M 6.5 37.0 L 18.0 44.6 L 39.5 38.6 C 41.4 37.8 41.4 32.4 39.5 31.3 L 18.0 37.4 L 6.5 30.0 Z" fill="#0e5518" stroke="#0b4112" stroke-width="1.2" stroke-linejoin="round"/>
+    <path d="M 18.0 37.4 L 39.5 31.3 C 41.4 32.4 41.4 37.7 39.5 38.6 L 18.0 44.5 C 19.5 42.6 19.5 39.2 18.0 37.4 Z" fill="url(#infg)" stroke="#0b4112" stroke-width="1.2" stroke-linejoin="round"/>
+    <path d="M 6.5 29.8 L 27.2 24.2 L 39.5 31.3 L 18.0 37.4 Z" fill="url(#infg)" stroke="#0b4112" stroke-width="1.2" stroke-linejoin="round"/>
+    <line x1="18.6" y1="37.1" x2="38.5" y2="31.6" stroke="#ffffff" stroke-opacity="0.28" stroke-width="0.9" stroke-linecap="round"/>
+  </g>
+  <g>
+    <path d="M 7.2 20.3 L 18.0 27.3 L 18.0 34.3 L 7.2 27.2 Q 5.8 23.8 7.2 20.3 Z" fill="url(#infp)" stroke="#15285c" stroke-width="1.1" stroke-linejoin="round"/>
+    <line x1="8.3" y1="23.3" x2="16.8" y2="28.9" stroke="#cbb47a" stroke-width="0.7"/>
+    <line x1="8.3" y1="25.3" x2="16.8" y2="30.9" stroke="#cbb47a" stroke-width="0.7"/>
+    <path d="M 6.5 27.0 L 18.0 34.6 L 39.5 28.6 C 41.4 27.8 41.4 22.4 39.5 21.3 L 18.0 27.4 L 6.5 20.0 Z" fill="#1f3c84" stroke="#15285c" stroke-width="1.2" stroke-linejoin="round"/>
+    <path d="M 18.0 27.4 L 39.5 21.3 C 41.4 22.4 41.4 27.7 39.5 28.6 L 18.0 34.5 C 19.5 32.6 19.5 29.2 18.0 27.4 Z" fill="url(#infm)" stroke="#15285c" stroke-width="1.2" stroke-linejoin="round"/>
+    <path d="M 6.5 19.8 L 27.2 14.2 L 39.5 21.3 L 18.0 27.4 Z" fill="url(#infm)" stroke="#15285c" stroke-width="1.2" stroke-linejoin="round"/>
+    <line x1="18.6" y1="27.1" x2="38.5" y2="21.6" stroke="#ffffff" stroke-opacity="0.28" stroke-width="0.9" stroke-linecap="round"/>
+  </g>
+  <g>
+    <path d="M 7.2 10.3 L 18.0 17.3 L 18.0 24.3 L 7.2 17.2 Q 5.8 13.8 7.2 10.3 Z" fill="url(#infp)" stroke="#481856" stroke-width="1.1" stroke-linejoin="round"/>
+    <line x1="8.3" y1="13.3" x2="16.8" y2="18.9" stroke="#cbb47a" stroke-width="0.7"/>
+    <line x1="8.3" y1="15.3" x2="16.8" y2="20.9" stroke="#cbb47a" stroke-width="0.7"/>
+    <path d="M 6.5 17.0 L 18.0 24.6 L 39.5 18.6 C 41.4 17.8 41.4 12.4 39.5 11.3 L 18.0 17.4 L 6.5 10.0 Z" fill="#682678" stroke="#481856" stroke-width="1.2" stroke-linejoin="round"/>
+    <path d="M 18.0 17.4 L 39.5 11.3 C 41.4 12.4 41.4 17.7 39.5 18.6 L 18.0 24.5 C 19.5 22.6 19.5 19.2 18.0 17.4 Z" fill="url(#inft)" stroke="#481856" stroke-width="1.2" stroke-linejoin="round"/>
+    <path d="M 6.5 9.8 L 27.2 4.2 L 39.5 11.3 L 18.0 17.4 Z" fill="url(#inft)" stroke="#481856" stroke-width="1.2" stroke-linejoin="round"/>
+    <line x1="18.6" y1="17.1" x2="38.5" y2="11.6" stroke="#ffffff" stroke-opacity="0.28" stroke-width="0.9" stroke-linecap="round"/>
+  </g>
+  <line x1="21.5" y1="18.3" x2="21.5" y2="22.3" stroke="#f6cf54" stroke-width="1.2" stroke-linecap="round"/>
+  <line x1="23.8" y1="17.7" x2="23.8" y2="21.7" stroke="#f6cf54" stroke-width="1.2" stroke-linecap="round"/>
+  <line x1="21.5" y1="28.3" x2="21.5" y2="32.3" stroke="#f6cf54" stroke-width="1.2" stroke-linecap="round"/>
+  <line x1="23.8" y1="27.7" x2="23.8" y2="31.7" stroke="#f6cf54" stroke-width="1.2" stroke-linecap="round"/>
+  <line x1="21.5" y1="38.3" x2="21.5" y2="42.3" stroke="#f6cf54" stroke-width="1.2" stroke-linecap="round"/>
+  <line x1="23.8" y1="37.7" x2="23.8" y2="41.7" stroke="#f6cf54" stroke-width="1.2" stroke-linecap="round"/>
+  <g>
+    <circle cx="36.5" cy="35.5" r="9.2" fill="url(#inf_badge)" stroke="#072c6b" stroke-width="1.3"/>
+    <circle cx="36.5" cy="30.8" r="1.45" fill="#ffffff"/>
+    <rect x="35.2" y="33.8" width="2.6" height="6.8" rx="1.1" ry="1.1" fill="#ffffff"/>
+  </g>
+</svg>

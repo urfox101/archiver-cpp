@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <defs>
+    <linearGradient id="cm_hdr" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#e0a024"/>
+      <stop offset="100%" stop-color="#c27d12"/>
+    </linearGradient>
+    <linearGradient id="cm_body" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fede7e"/>
+      <stop offset="100%" stop-color="#f4b946"/>
+    </linearGradient>
+    <linearGradient id="cm_curl" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fff6d2"/>
+      <stop offset="100%" stop-color="#dfa02e"/>
+    </linearGradient>
+  </defs>
+  <g>
+    <path d="M 9.0 6.5 H 39.0 Q 41.5 6.5 41.5 9.0 V 30.0 L 33.5 38.0 H 19.0 L 12.0 43.5 L 13.0 38.0 H 9.0 Q 6.5 38.0 6.5 35.5 V 9.0 Q 6.5 6.5 9.0 6.5 Z" fill="url(#cm_body)" stroke="#854a06" stroke-width="1.35" stroke-linejoin="round"/>
+    <path d="M 6.5 9.0 Q 6.5 6.5 9.0 6.5 H 39.0 Q 41.5 6.5 41.5 9.0 V 13.0 H 6.5 Z" fill="url(#cm_hdr)" stroke="#854a06" stroke-width="1.35" stroke-linejoin="round"/>
+    <path d="M 33.5 38.0 L 34.5 31.2 Q 34.8 29.8 36.2 29.8 L 41.5 30.0 Z" fill="url(#cm_curl)" stroke="#854a06" stroke-width="1.2" stroke-linejoin="round"/>
+    <line x1="12.5" y1="19.0" x2="35.5" y2="19.0" stroke="#8f4e06" stroke-width="2.1" stroke-linecap="round"/>
+    <line x1="12.5" y1="24.5" x2="35.5" y2="24.5" stroke="#8f4e06" stroke-width="2.1" stroke-linecap="round"/>
+    <line x1="12.5" y1="30.0" x2="27.5" y2="30.0" stroke="#8f4e06" stroke-width="2.1" stroke-linecap="round"/>
+  </g>
+</svg>

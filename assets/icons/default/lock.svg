@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <defs>
+    <linearGradient id="lk_shk" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#e8edf2"/>
+      <stop offset="100%" stop-color="#9aa4b0"/>
+    </linearGradient>
+    <linearGradient id="lk_b1" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fce07a"/>
+      <stop offset="100%" stop-color="#e6ab28"/>
+    </linearGradient>
+    <linearGradient id="lk_b2" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#efc045"/>
+      <stop offset="100%" stop-color="#cf8c16"/>
+    </linearGradient>
+  </defs>
+  <g>
+    <path d="M 15.5 22.0 V 14.8 A 8.5 8.5 0 0 1 32.5 14.8 V 22.0" fill="none" stroke="#6c685e" stroke-width="6.8" stroke-linecap="round"/>
+    <path d="M 15.5 22.0 V 14.8 A 8.5 8.5 0 0 1 32.5 14.8 V 22.0" fill="none" stroke="url(#lk_shk)" stroke-width="4.2" stroke-linecap="round"/>
+    <rect x="10.0" y="21.5" width="28.0" height="20.5" rx="2.8" ry="2.8" fill="url(#lk_b1)" stroke="#8c5c0c" stroke-width="1.35"/>
+    <path d="M 24.0 21.5 H 35.2 Q 38.0 21.5 38.0 24.3 V 39.2 Q 38.0 42.0 35.2 42.0 H 24.0 Z" fill="url(#lk_b2)"/>
+    <rect x="10.0" y="21.5" width="28.0" height="20.5" rx="2.8" ry="2.8" fill="none" stroke="#8c5c0c" stroke-width="1.35"/>
+    <line x1="12.0" y1="23.5" x2="36.0" y2="23.5" stroke="#fff5b8" stroke-opacity="0.7" stroke-width="1.2" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -108,12 +108,12 @@ int main(int argc, char** argv) {
             case archiver::app::ActionKind::Open:
             case archiver::app::ActionKind::ExtractTo:
             case archiver::app::ActionKind::Compress: {
+#if defined(_WIN32)
+                return archiver::app::run_win32_gui(inv);
+#else
                 const std::optional<std::filesystem::path> initial =
                     inv.files.empty() ? std::nullopt
                                       : std::optional<std::filesystem::path>(inv.files.front());
-#if defined(_WIN32)
-                return archiver::app::run_win32_gui(initial);
-#else
                 if (initial && std::filesystem::is_regular_file(*initial) &&
                     archiver::detect_format(*initial).has_value()) {
                     const auto entries = archiver::list(*initial);

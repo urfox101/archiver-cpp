@@ -1,0 +1,32 @@
+{
+  "name": "Default WinRAR-Inspired SVG Pack",
+  "version": "1.0.0",
+  "author": "Archiver C++ Contributors",
+  "license": "MIT",
+  "description": "Cohesive WinRAR-inspired flat-dimensional vector SVG icon pack compatible with Direct2D 1.3 and GDI+.",
+  "icons": {
+    "app": "app.svg",
+    "add": "add.svg",
+    "extract_to": "extract_to.svg",
+    "test": "test.svg",
+    "view": "view.svg",
+    "delete": "delete.svg",
+    "find": "find.svg",
+    "wizard": "wizard.svg",
+    "info": "info.svg",
+    "comment": "comment.svg",
+    "convert": "convert.svg",
+    "password": "password.svg",
+    "report": "report.svg",
+    "up": "up.svg",
+    "folder_closed": "folder_closed.svg",
+    "folder_open": "folder_open.svg",
+    "archive": "archive.svg",
+    "file_generic": "file_generic.svg",
+    "file_text": "file_text.svg",
+    "file_image": "file_image.svg",
+    "lock": "lock.svg",
+    "drive": "drive.svg",
+    "favorites": "favorites.svg"
+  }
+}
