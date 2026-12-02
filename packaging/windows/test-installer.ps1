@@ -28,7 +28,7 @@ $cli = Join-Path $installDir 'rarc.exe'
 $tempDir = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
 Push-Location $tempDir
 try {
-    Set-Content -NoNewline 'sample file.txt' 'Archiver 安裝測試'
+    Set-Content -LiteralPath 'sample file.txt' -Value 'Archiver 安裝測試' -NoNewline
     & $cli c sample.zip 'sample file.txt'
     & $cli t sample.zip
     & $cli x sample.zip -o unpacked
