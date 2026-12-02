@@ -40,9 +40,6 @@ Source: "{#ProjectRoot}third_party\zstd\LICENSE"; DestDir: "{app}\licenses\zstd"
 [Icons]
 Name: "{group}\Archiver"; Filename: "{app}\archiver.exe"; WorkingDir: "{app}"
 
-[UninstallRun]
-Filename: "{app}\archiver.exe"; Parameters: "--unregister-shell"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: ArchiverShell
-
 [Code]
 const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\';
@@ -94,6 +91,53 @@ begin
     (Pos(Name[8], '0123456789') > 0);
 end;
 
+procedure RemoveLegacyMenu(const ClassName, Exe: String);
+var
+  Root, Shell, Verb, Icon, Command, Prefix: String;
+  Names, Metadata: TArrayOfString;
+  I, J: Integer;
+begin
+  Root := 'Software\Classes\' + ClassName + '\shell\Archiver';
+  Shell := Root + '\shell';
+  Prefix := '"' + Exe + '"';
+  if not RegQueryStringValue(HKCU64, Root, 'Icon', Icon) or
+     (CompareText(Icon, Prefix + ',0') <> 0) or
+     not RegGetSubkeyNames(HKCU64, Shell, Names) then exit;
+  Metadata := ['MUIVerb', 'Icon', 'MultiSelectModel', 'CommandFlags'];
+  for I := 0 to GetArrayLength(Names) - 1 do begin
+    if Pos('|' + Lowercase(Names[I]) + '|',
+       '|01open|02extracthere|03extractto|04compress|05extractdest|06test|07compresszip|08compress7z|') = 0 then continue;
+    Verb := Shell + '\' + Names[I];
+    if not RegQueryStringValue(HKCU64, Verb + '\command', '', Command) or
+       (CompareText(Copy(Command, 1, Length(Prefix) + 1), Prefix + ' ') <> 0) then continue;
+    RegDeleteValue(HKCU64, Verb + '\command', '');
+    if not RegDeleteKeyIfEmpty(HKCU64, Verb + '\command') then continue;
+    for J := 0 to GetArrayLength(Metadata) - 1 do RegDeleteValue(HKCU64, Verb, Metadata[J]);
+    RegDeleteKeyIfEmpty(HKCU64, Verb);
+  end;
+  if not RegDeleteKeyIfEmpty(HKCU64, Shell) then exit;
+  Metadata := ['MUIVerb', 'Icon', 'MultiSelectModel', 'SubCommands', 'AppliesTo'];
+  for J := 0 to GetArrayLength(Metadata) - 1 do RegDeleteValue(HKCU64, Root, Metadata[J]);
+  RegDeleteKeyIfEmpty(HKCU64, Root);
+end;
+
+procedure RemoveLegacyUserMenus(const Directory: String);
+var
+  Classes: TArrayOfString;
+  I: Integer;
+  Exe: String;
+begin
+  { Over-the-shoulder UAC can run the machine uninstaller in another account.
+    Clean only that removed executable's known verbs in the installing account. }
+  Exe := AddBackslash(Directory) + 'archiver.exe';
+  RemoveLegacyMenu('*', Exe);
+  RemoveLegacyMenu('Directory', Exe);
+  Classes := ['.7z', '.bz2', '.gz', '.jar', '.rar', '.tar', '.tbz', '.tbz2',
+              '.tgz', '.txz', '.tzst', '.xz', '.zip', '.zst'];
+  for I := 0 to GetArrayLength(Classes) - 1 do
+    RemoveLegacyMenu('SystemFileAssociations\' + Classes[I], Exe);
+end;
+
 function CheckOrRemovePrevious(Root: Integer; const Key: String; Machine, Remove: Boolean): String;
 var
   Directory, Uninstaller, Publisher, VersionText: String;
@@ -137,8 +181,10 @@ begin
     Result := 'Could not start the Archiver uninstaller: ' + SysErrorMessage(ExitCode)
   else if (ExitCode <> 0) or RegKeyExists(Root, Key) or FileExists(AddBackslash(Directory) + 'archiver.exe') then
     Result := Format('Archiver removal did not finish in %s (exit %d). Close Archiver, complete removal, then retry.', [Directory, ExitCode])
-  else
+  else begin
+    if Machine then RemoveLegacyUserMenus(Directory);
     Result := '';
+  end;
 end;
 
 function CheckInstallations(Remove: Boolean): String;
@@ -189,6 +235,21 @@ begin
     WizardForm.FinishedHeadingLabel.Caption := 'Archiver setup failed';
     WizardForm.FinishedLabel.Caption := RegistrationError;
   end;
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  Error, Exe: String;
+  ExitCode: Integer;
+begin
+  if Step <> usUninstall then exit;
+  Error := CheckSetupToken;
+  if Error <> '' then RaiseException(Error);
+  Exe := ExpandConstant('{app}\archiver.exe');
+  if not FileExists(Exe) then exit;
+  if not Exec(Exe, '--unregister-shell', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+    RaiseException('Could not remove Explorer registration: ' + SysErrorMessage(ExitCode));
+  if ExitCode <> 0 then RaiseException(Format('Could not remove Explorer registration (exit %d).', [ExitCode]));
 end;
 
 function GetCustomSetupExitCode: Integer;

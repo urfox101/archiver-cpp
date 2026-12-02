@@ -69,7 +69,8 @@ $uninstallSubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $userInstallKey = "HKCU:\$uninstallSubkey\{790DF926-7940-49CA-B1A8-94BC8DB880AD}_is1"
 $machineInstallKey = "HKLM:\$uninstallSubkey\{E9391B8B-3BDD-4E60-887C-A7FC10B785B1}_is1"
 Assert-Absent @($oldUserDir, $oldMachineDir, $installDir, $oldShortcut, $shortcut, $userInstallKey, $machineInstallKey)
-if (-not ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrator'))) {
+$runnerPrincipal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $runnerPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'The legacy machine-wide installation fixture requires an elevated disposable runner.'
 }
 Invoke-Setup $MachineInstaller @('/ALLUSERS')

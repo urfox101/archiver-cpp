@@ -119,9 +119,9 @@ bool has_value(HKEY hive, const std::string& key, const wchar_t* name) {
 
 void remove_value(const RegistryValue& value) {
     if (!matches(value)) return;
-    check_registry(
-        RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(value.key).c_str(), wide(value.name).c_str()),
-        value.key);
+    const auto status =
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(value.key).c_str(), wide(value.name).c_str());
+    if (!missing(status)) check_registry(status, value.key);
     // A non-empty key may contain other applications' or the user's values.
     // Prune empty per-type scaffolding, stopping before shared registry roots.
     std::string key = value.key;
@@ -176,9 +176,21 @@ void unregister_shell() {
     const auto values = registration(path_to_utf8(executable_path()));
     // An older or portable copy must not remove another installation's registration.
     if (!matches(values.front())) return;
-    for (const auto* ext : extensions) remove_value({classes + ext, "", prog_id});
-    for (auto it = values.rbegin(); it != values.rend(); ++it) remove_value(*it);
+    std::string errors;
+    const auto remove = [&](const RegistryValue& value) {
+        try {
+            remove_value(value);
+        } catch (const ArchiverError& error) {
+            errors += '\n';
+            errors += error.what();
+        }
+    };
+    for (const auto* ext : extensions) remove({classes + ext, "", prog_id});
+    for (auto it = values.rbegin(); it != values.rend() - 1; ++it) remove(*it);
+    // Keep the owner marker if a value could not be removed, so a retry can finish.
+    if (errors.empty()) remove(values.front());
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    if (!errors.empty()) throw ArchiverError::io("Explorer cleanup incomplete:" + errors);
 }
 #endif
 }  // namespace archiver::shell
