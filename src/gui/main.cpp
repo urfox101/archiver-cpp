@@ -9,10 +9,19 @@
 #include <vector>
 
 int main(int argc, char** argv) {
-    std::vector<std::string> args;
-    for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
-
     try {
+#ifdef _WIN32
+        (void)argc;
+        (void)argv;
+        const auto args = archiver::app::windows_arguments();
+        if (args.size() == 2 && (args[0] == "--shell-compress" || args[0] == "--shell-extract")) {
+            return archiver::app::run_explorer_action(archiver::utf8_to_path(args[1]),
+                                                     args[0] == "--shell-compress");
+        }
+#else
+        std::vector<std::string> args;
+        for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
+#endif
         const auto inv = archiver::app::parse_invocation(args);
         const auto progress = archiver::Progress::none();
 
@@ -22,9 +31,13 @@ int main(int argc, char** argv) {
                 return 0;
 
             case archiver::app::ActionKind::RegisterShell: {
+#ifdef _WIN32
+                const auto self = archiver::shell::executable_path();
+#else
                 const std::filesystem::path self =
                     (argc > 0 && argv[0] != nullptr) ? std::filesystem::absolute(argv[0])
                                                      : std::filesystem::path("archiver");
+#endif
                 archiver::shell::register_shell(self);
                 std::cout << "Shell integration registered.\n";
                 return 0;

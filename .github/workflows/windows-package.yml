@@ -37,9 +37,23 @@ jobs:
           if ($compiler) { $iscc = $compiler.Source } else { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
           & $iscc "/DAppVersion=$version" packaging/windows/archiver.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC exited with $LASTEXITCODE" }
-      - name: Install, launch, verify ZIP round trip, and uninstall
+      - name: Download and verify the two previous Windows installers
         shell: pwsh
-        run: ./packaging/windows/test-installer.ps1 -Installer (Get-Item dist/*-setup.exe).FullName
+        run: |
+          $fixtures = @(
+            @('https://github.com/stevenke1981/Archiver/releases/download/v0.7.1/archiver-setup-windows-x64.exe', 'archiver-0.7.1.exe', 'c033f79c5ff4f6f5d5e7d282717e09ee2c150b965ed84a1603cb80adef4dd9c0'),
+            @('https://github.com/urfox101/archiver-cpp/releases/download/v1.0.0/archiver-cpp-1.0.0-windows-x64-setup.exe', 'archiver-1.0.0.exe', 'e1101ea30684697edc0bf3ffb470c5b860fcb9a8aabab6f7f7422a1082c7ca29')
+          )
+          foreach ($fixture in $fixtures) {
+            $path = Join-Path $env:RUNNER_TEMP $fixture[1]
+            Invoke-WebRequest -Uri $fixture[0] -OutFile $path
+            if ((Get-FileHash -LiteralPath $path).Hash -ne $fixture[2]) { throw "Unexpected SHA-256 for $path" }
+          }
+      - name: Migrate both installations, exercise Explorer actions, and uninstall
+        shell: pwsh
+        run: |
+          ./packaging/windows/test-installer.ps1 -Installer (Get-Item dist/*-setup.exe).FullName `
+            -UserInstaller "$env:RUNNER_TEMP/archiver-1.0.0.exe" -MachineInstaller "$env:RUNNER_TEMP/archiver-0.7.1.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64-setup

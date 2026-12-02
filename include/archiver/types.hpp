@@ -182,9 +182,9 @@ struct LevelRange {
 
 namespace detail {
 
-inline constexpr std::array<std::string_view, 18> kArchiveExtensions = {
+inline constexpr std::array<std::string_view, 19> kArchiveExtensions = {
     "tar.gz", "tgz", "tar.bz2", "tbz2", "tbz", "tar.xz", "txz", "tar.zst", "tzst",
-    "tar",    "zip", "jar",     "7z",   "rar", "gz",     "bz2", "xz",      "zst",
+    "tar",    "zip", "jar",     "7z",   "rar", "gz",     "bz2", "xz",      "zst", "zstd",
 };
 
 inline constexpr std::array<Format, 11> kWritableFormats = {
@@ -212,7 +212,7 @@ struct ExtMapping {
 };
 
 // Compound extensions MUST precede single extensions.
-inline constexpr std::array<ExtMapping, 19> kExtMappings = {{
+inline constexpr std::array<ExtMapping, 20> kExtMappings = {{
     {".tar.zstd", Format::TarZst},
     {".tar.bz2",  Format::TarBz2},
     {".tar.zst",  Format::TarZst},
@@ -228,6 +228,7 @@ inline constexpr std::array<ExtMapping, 19> kExtMappings = {{
     {".tar",      Format::Tar},
     {".bz2",      Format::Bz2},
     {".zst",      Format::Zst},
+    {".zstd",     Format::Zst},
     {".rar",      Format::Rar},
     {".7z",       Format::SevenZ},
     {".gz",       Format::Gz},

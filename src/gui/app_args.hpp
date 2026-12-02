@@ -37,6 +37,8 @@ struct Invocation {
 
 #if defined(_WIN32)
 int run_win32_gui(const std::optional<std::filesystem::path>& initial_archive);
+std::vector<std::string> windows_arguments();
+int run_explorer_action(const std::filesystem::path& input, bool compress);
 #endif
 
 }  // namespace archiver::app

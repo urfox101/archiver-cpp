@@ -118,7 +118,7 @@ void open_archive(WindowState& st, const fs::path& path) {
         st.entries = list(path);
         st.current_archive = path;
         refresh_list(st);
-        const std::wstring title = L"Archiver C++20 - " + utf8_to_wide(path_to_utf8(path.filename()));
+        const std::wstring title = L"Archiver - " + path.filename().wstring();
         ::SetWindowTextW(st.hwnd, title.c_str());
         set_status(st, L"已載入 " + std::to_wstring(st.entries.size()) + L" 個項目");
         if (st.preview) ::SetWindowTextW(st.preview, L"點選左側項目以預覽內容...");
@@ -294,7 +294,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
                 case kIdHelpAbout:
                     ::MessageBoxW(hwnd,
-                                  L"Archiver C++20 v1.0.0\n跨平台原生 C++20 壓縮檔管理工具",
+                                  L"Archiver v" ARCHIVER_VERSION L"\n跨平台壓縮檔管理工具",
                                   L"關於 Archiver", MB_OK | MB_ICONINFORMATION);
                     return 0;
             }
@@ -338,7 +338,7 @@ int run_win32_gui(const std::optional<fs::path>& initial_archive) {
 
     WindowState state{};
     HWND hwnd = ::CreateWindowExW(
-        0, wc.lpszClassName, L"Archiver C++20", WS_OVERLAPPEDWINDOW,
+        0, wc.lpszClassName, L"Archiver", WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, 1080, 680, nullptr, menu, hinst, &state);
     if (!hwnd) return 1;
 
