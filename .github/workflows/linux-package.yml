@@ -1,0 +1,51 @@
+name: Linux Debian package
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test-package:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgtest-dev dpkg-dev
+      - name: Build and test Release
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DARCHIVER_BUILD_TESTS=ON
+          cmake --build build --parallel 4
+          ctest --test-dir build --output-on-failure --no-tests=error
+      - name: Build Debian package
+        run: |
+          cmake -S packaging/linux -B build/debian -G Ninja
+          (cd build/debian && cpack --verbose)
+      - name: Install and test the packaged binaries
+        run: |
+          package=(build/debian/*.deb)
+          test "${#package[@]}" -eq 1
+          test "$(dpkg-deb -f "${package[0]}" Architecture)" = amd64
+          test -n "$(dpkg-deb -f "${package[0]}" Depends)"
+          sudo dpkg -i "${package[0]}"
+          cd "$(mktemp -d)"
+          archiver --help
+          rarc --version
+          printf 'Archiver package test\n' > sample.txt
+          rarc c sample.zip sample.txt
+          rarc t sample.zip
+          rarc x sample.zip -o extracted
+          cmp sample.txt extracted/sample.txt
+          sudo dpkg -r archiver-cpp
+          test ! -e /usr/bin/rarc
+          test ! -e /usr/bin/archiver
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-amd64-deb
+          path: build/debian/*.deb
+          if-no-files-found: error
