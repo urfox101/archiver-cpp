@@ -1,0 +1,27 @@
+#pragma once
+#define IDI_APP_ICON           101
+#define IDR_APP_MANIFEST       1
+#define IDR_SVG_PACK_MANIFEST  200
+#define IDR_SVG_APP            201
+#define IDR_SVG_ADD            202
+#define IDR_SVG_EXTRACT_TO     203
+#define IDR_SVG_TEST           204
+#define IDR_SVG_VIEW           205
+#define IDR_SVG_DELETE         206
+#define IDR_SVG_FIND           207
+#define IDR_SVG_WIZARD         208
+#define IDR_SVG_INFO           209
+#define IDR_SVG_COMMENT        210
+#define IDR_SVG_CONVERT        211
+#define IDR_SVG_PASSWORD       212
+#define IDR_SVG_REPORT         213
+#define IDR_SVG_UP             214
+#define IDR_SVG_FOLDER_CLOSED  215
+#define IDR_SVG_FOLDER_OPEN    216
+#define IDR_SVG_ARCHIVE        217
+#define IDR_SVG_FILE_GENERIC   218
+#define IDR_SVG_FILE_TEXT      219
+#define IDR_SVG_FILE_IMAGE     220
+#define IDR_SVG_LOCK           221
+#define IDR_SVG_DRIVE          222
+#define IDR_SVG_FAVORITES      223

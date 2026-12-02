@@ -36,6 +36,7 @@ Source: "{#ProjectRoot}LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProjectRoot}third_party\zlib\LICENSE"; DestDir: "{app}\licenses\zlib"; Flags: ignoreversion
 Source: "{#ProjectRoot}third_party\bzip2\LICENSE"; DestDir: "{app}\licenses\bzip2"; Flags: ignoreversion
 Source: "{#ProjectRoot}third_party\zstd\LICENSE"; DestDir: "{app}\licenses\zstd"; Flags: ignoreversion
+Source: "{#ProjectRoot}assets\icons\default\*"; DestDir: "{app}\themes\default"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Archiver"; Filename: "{app}\archiver.exe"; WorkingDir: "{app}"

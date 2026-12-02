@@ -2,12 +2,12 @@
 
 **Archiver** 是將 [stevenke1981/Archiver](https://github.com/stevenke1981/Archiver) 以現代 **C++20** 完全重寫並補完優化的跨平台壓縮檔管理工具與命令列套件，支援 **Linux x86_64** 與 **Windows x86_64**。Windows 版將壓縮函式庫與 MinGW 執行期靜態連結，使用 Windows 系統 UCRT。
 
-## 安裝 v1.1.0
+## 安裝 v1.2.0
 
-從 [GitHub Release](https://github.com/urfox101/archiver-cpp/releases/tag/v1.1.0) 下載適用的安裝檔與 `SHA256SUMS.txt`。
+從 [GitHub Release](https://github.com/urfox101/archiver-cpp/releases/tag/v1.2.0) 下載適用的安裝檔與 `SHA256SUMS.txt`。
 
-- **Windows x64** — 執行 `archiver-cpp-1.1.0-windows-x64-setup.exe`。安裝程式會先解除安裝已登錄的舊版 Archiver，再將 `archiver.exe` 與 `rarc.exe` 安裝至目前帳戶的 `%LOCALAPPDATA%\Programs\archiver`。移除先前安裝於所有使用者的版本時，Windows 可能要求管理員同意。可從開始功能表開啟 **Archiver**，或透過「已安裝的應用程式」解除安裝。
-- **Ubuntu 22.04 amd64** — 在下載目錄執行 `sudo apt install ./archiver-cpp_1.1.0_amd64.deb`。安裝後，執行 `rarc --version` 確認版本，或用 `rarc --help` 查看指令。解除安裝可執行 `sudo apt remove archiver-cpp`。
+- **Windows x64** — 執行 `archiver-cpp-1.2.0-windows-x64-setup.exe`。安裝程式會先解除安裝已登錄的舊版 Archiver，再將 `archiver.exe`、`rarc.exe` 與預設 SVG 圖示主題（`themes\default`）安裝至目前帳戶的 `%LOCALAPPDATA%\Programs\archiver`。移除先前安裝於所有使用者的版本時，Windows 可能要求管理員同意。可從開始功能表開啟 **Archiver**，或透過「已安裝的應用程式」解除安裝。
+- **Ubuntu 22.04 amd64** — 在下載目錄執行 `sudo apt install ./archiver-cpp_1.2.0_amd64.deb`。安裝後，執行 `rarc --version` 確認版本，或用 `rarc --help` 查看指令。解除安裝可執行 `sudo apt remove archiver-cpp`。
 
 ### 在 Windows 檔案總管使用
 
@@ -17,6 +17,7 @@
 
 ## 相較原版 Rust 專案的補完與優化
 
+- **WinRAR 風格三窗格原生介面與 23 枚向量 SVG 圖示包（v1.2.0）**：Windows 版提供 WinRAR 對齊的 6 組選單列、大／小圖示 SVG 工具列、導覽與即時篩選列、可拖曳分隔條三窗格（資料夾樹狀結構、7 欄檔案清單、文字／十六進位／圖片／註解預覽窗格）、3 區段狀態列、完整操作模態對話框與可取消的背景非同步進度視窗；內建 23 枚 Direct2D 1.3／GDI+ 雙路徑渲染的向量 SVG 圖示包，並支援探索、切換與匯出外部 `themes/` 主題包。
 - **Windows 原生介面與靜態壓縮函式庫**：靜態連結 `zlib`、`bzip2`、`zstd` 與原生 Win32 GUI，不再受限於 wgpu/Windows 10+ 門檻。
 - **零相依 FIPS-197 / RFC 加密模組**：內建純 C++20 `CRC32`、`SHA-1`、`HMAC-SHA1`、`PBKDF2-HMAC-SHA1`、**WinZip AE-2 AES-256-CTR** 與常數時間 MAC 比對，密碼金鑰與狀態於解構時自動安全覆寫清零（`secure_zero`）。
 - **多執行緒加速**：內建 RFC 1952 多區塊平行 Gzip 壓縮（`ParGz`）與多執行緒 Zstd 壓縮，支援 `ARCHIVER_THREADS` 環境變數控制執行緒上限（1..64）。
