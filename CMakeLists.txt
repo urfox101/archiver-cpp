@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(archiver-cpp VERSION 1.2.0 LANGUAGES C CXX)
+project(archiver-cpp VERSION 1.2.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -152,6 +152,7 @@ target_compile_definitions(archiver PRIVATE ARCHIVER_VERSION="${PROJECT_VERSION}
 target_include_directories(archiver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/gui)
 target_link_libraries(archiver PRIVATE archiver_core archiver_warnings)
 if(WIN32)
+    set_target_properties(archiver PROPERTIES WIN32_EXECUTABLE TRUE)
     target_link_libraries(archiver PRIVATE
         comctl32 comdlg32 shell32 advapi32 gdi32 user32
         gdiplus ole32 shlwapi uxtheme windowscodecs
