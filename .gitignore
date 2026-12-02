@@ -1,0 +1,5 @@
+/build/
+/dist/
+/linux-x86_64/
+/windows-x86_64/
+/SHA256SUMS.txt
