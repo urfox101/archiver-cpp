@@ -9,6 +9,8 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -118,6 +120,66 @@ TEST(PreviewAndArgsTest, PreviewClassificationAndAppArgs) {
     EXPECT_TRUE(inv.collect);
     EXPECT_EQ(inv.kind, archiver::app::ActionKind::CompressTo);
     EXPECT_EQ(inv.compress_format, archiver::Format::TarGz);
+}
+
+TEST(ShellRegistrationTest, CascadingMenuMatchesWinRarAnd7Zip) {
+    const std::string exe = R"(C:\Apps\archiver.exe)";
+    const auto reg = archiver::shell::generate_windows_reg(exe, [](int) { return false; });
+    const auto has = [&](std::string_view needle) {
+        return reg.find(needle) != std::string::npos;
+    };
+
+    // One cascading submenu for files, folders and each archive type.
+    EXPECT_TRUE(has(R"([HKEY_CURRENT_USER\Software\Classes\*\shell\Archiver])"));
+    EXPECT_TRUE(has(R"([HKEY_CURRENT_USER\Software\Classes\Directory\shell\Archiver])"));
+    EXPECT_TRUE(
+        has(R"([HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.zip\shell\Archiver])"));
+    EXPECT_TRUE(has(R"("SubCommands"="")"));
+    EXPECT_TRUE(has(R"("MUIVerb"="Archiver")"));
+
+    const std::string zip_menu =
+        R"([HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.zip\shell\Archiver\shell\)";
+    const std::string quoted_exe = R"(@="\"C:\\Apps\\archiver.exe\" )";
+    const std::pair<const char*, const char*> archive_verbs[] = {
+        {"10_open", "--open"},
+        {"20_extract_files", "--extract-to"},
+        {"30_extract_here", "--shell-extract-here"},
+        {"40_extract_folder", "--shell-extract"},
+        {"50_test", "--shell-test"},
+        {"60_add", "--compress"},
+        {"70_add_zip", "--shell-compress"},
+    };
+    for (const auto& [key, flag] : archive_verbs) {
+        SCOPED_TRACE(key);
+        const auto section = reg.find(zip_menu + key + R"(\command])");
+        ASSERT_NE(section, std::string::npos);
+        const auto end = reg.find("\r\n\r\n", section);
+        const auto block = reg.substr(section, end == std::string::npos ? end : end - section);
+        EXPECT_NE(block.find(quoted_exe + flag + R"( \"%1\"")"), std::string::npos) << block;
+    }
+    EXPECT_TRUE(has(R"(\shell\Archiver\shell\80_hash\shell\10_crc32\command])"));
+    EXPECT_TRUE(has(R"(--shell-hash crc32 \"%1\")"));
+    EXPECT_TRUE(has(R"(--shell-hash sha256 \"%1\")"));
+    // Plain files never get the extract verbs.
+    EXPECT_FALSE(has(R"(Classes\*\shell\Archiver\shell\30_extract_here)"));
+
+    // The v1.2 flat verbs are gone from the new registration.
+    EXPECT_FALSE(has("Archiver.Compress"));
+    EXPECT_FALSE(has("Archiver.Extract"));
+
+    // Without icon resources every verb uses the first EXE icon.
+    EXPECT_FALSE(has(",-11"));
+    EXPECT_TRUE(has(R"("Icon"="\"C:\\Apps\\archiver.exe\",0")"));
+}
+
+TEST(ShellRegistrationTest, MenuIconsUseNamedResourcesWhenPresent) {
+    const std::string exe = R"(C:\Apps\archiver.exe)";
+    const auto reg =
+        archiver::shell::generate_windows_reg(exe, [](int id) { return id == 113 || id == 120; });
+    EXPECT_NE(reg.find(R"(archiver.exe\",-113")"), std::string::npos);  // extract here
+    EXPECT_NE(reg.find(R"(archiver.exe\",-120")"), std::string::npos);  // file type icon
+    EXPECT_EQ(reg.find(",-114"), std::string::npos);  // a missing resource falls back to ,0
+    EXPECT_NE(reg.find(R"(archiver.exe\",0")"), std::string::npos);
 }
 
 }  // namespace

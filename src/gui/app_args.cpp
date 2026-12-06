@@ -20,6 +20,9 @@ constexpr std::string_view kUsage =
 #ifdef _WIN32
     "  --shell-compress <file/folder>     create a new ZIP next to the selected item\n"
     "  --shell-extract <archive>          extract into a new sibling folder\n"
+    "  --shell-extract-here <archive>     extract beside the archive, renaming collisions\n"
+    "  --shell-test <archive>             test an archive and show the result\n"
+    "  --shell-hash <crc32|sha256> <path> show CRC-32 or SHA-256 checksums\n"
 #endif
     "  -h, --help                         show this help\n";
 

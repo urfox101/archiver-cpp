@@ -1,4 +1,5 @@
 #include "archiver/archive_ops.hpp"
+#include "archiver/utils.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -171,7 +172,150 @@ void merge_dir(
     }
 }
 
+void merge_replace(const fs::path& src, const fs::path& dst, const Progress& progress) {
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(src, ec)) {
+        progress.check_cancelled();
+        const fs::path from = e.path();
+        const fs::path to = dst / from.filename();
+        if (is_dir_no_follow(from)) {
+            if (exists_no_follow(to) && !is_dir_no_follow(to)) {
+                throw ArchiverError::io("a file blocks the folder " + path_to_utf8(to));
+            }
+            fs::create_directories(to, ec);
+            if (ec) throw ArchiverError::io("failed creating directory: " + ec.message());
+            merge_replace(from, to, progress);
+            continue;
+        }
+        if (is_dir_no_follow(to)) {
+            throw ArchiverError::io("a folder blocks the file " + path_to_utf8(to));
+        }
+        fs::remove(to, ec);
+        ec.clear();
+        if (!put_file_if_absent(from, to)) {
+            throw ArchiverError::io("failed replacing " + path_to_utf8(to));
+        }
+    }
+    if (ec) throw ArchiverError::io("failed reading staging directory: " + ec.message());
+}
+
+[[nodiscard]] fs::path free_name(const fs::path& dir, const fs::path& wanted) {
+    if (!exists_no_follow(dir / wanted)) return dir / wanted;
+    const auto [stem, ext] = split_name_for_rename(path_to_utf8(wanted));
+    for (std::uint32_t k = 2; k < 100000U; ++k) {
+        const fs::path cand = dir / utf8_to_path(stem + " (" + std::to_string(k) + ")" + ext);
+        if (!exists_no_follow(cand)) return cand;
+    }
+    throw ArchiverError::io("no free rename slot for " + path_to_utf8(wanted));
+}
+
+// Moves the filtered (and optionally flattened) files of `extracted` into `layout`.
+void build_layout(
+    const fs::path& extracted,
+    const fs::path& layout,
+    const ExtractOptions& opts,
+    ExtractStats& stats,
+    const Progress& progress) {
+    std::error_code ec;
+    std::vector<fs::path> items;
+    for (const auto& e : fs::recursive_directory_iterator(extracted, ec)) items.push_back(e.path());
+    if (ec) throw ArchiverError::io("failed reading staging directory: " + ec.message());
+    std::sort(items.begin(), items.end());
+
+    for (const auto& item : items) {
+        progress.check_cancelled();
+        const fs::path rel = item.lexically_relative(extracted);
+        const std::string name = path_to_utf8(fs::path(rel.generic_string<wchar_t>()));
+        const bool dir = is_dir_no_follow(item);
+        if (dir) {
+            // Directories only matter when paths are kept and nothing filters them out.
+            if (!opts.flatten && opts.include.empty() && entry_passes_filters(opts, name)) {
+                fs::create_directories(layout / rel, ec);
+                if (ec) throw ArchiverError::io("failed creating directory: " + ec.message());
+            }
+            continue;
+        }
+        if (!entry_passes_filters(opts, name)) continue;
+        fs::path target = opts.flatten ? layout / rel.filename() : layout / rel;
+        fs::create_directories(target.parent_path(), ec);
+        if (ec) throw ArchiverError::io("failed creating directory: " + ec.message());
+        if (exists_no_follow(target)) {
+            // Two archive entries share a file name after flattening.
+            if (opts.overwrite == Overwrite::Skip) {
+                ++stats.skipped;
+                continue;
+            }
+            if (opts.overwrite == Overwrite::Rename) {
+                target = free_name(target.parent_path(), target.filename());
+                ++stats.renamed;
+            } else {
+                fs::remove(target, ec);
+                ec.clear();
+            }
+        }
+        if (!put_file_if_absent(item, target)) {
+            throw ArchiverError::io("failed staging " + path_to_utf8(target));
+        }
+    }
+}
+
+[[nodiscard]] fs::path make_staging(const fs::path& parent) {
+    std::error_code ec;
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        fs::path cand = parent / utf8_to_path(".archiver-extract-" + unique_token());
+        if (fs::create_directory(cand, ec)) return cand;
+        ec.clear();
+    }
+    throw ArchiverError::io("failed creating staging directory");
+}
+
 }  // namespace
+
+bool entry_matches_mask(std::string_view mask, std::string_view entry_name) {
+    std::string name(entry_name);
+    while (name.ends_with('/')) name.pop_back();
+    std::string m(mask);
+    for (auto& c : m) if (c == '\\') c = '/';
+    while (m.starts_with("./")) m.erase(0, 2);
+    while (m.ends_with('/')) m.pop_back();
+    if (m.empty()) return false;
+
+    const auto glob = [](std::string_view pattern, std::string_view text) {
+        if (pattern == "*" || pattern == "*.*") return true;
+        return select_matches(pattern, text);
+    };
+    if (m.find('/') == std::string::npos) {
+        // Name mask: any path component matches (so `-x!.git` drops the whole folder).
+        std::size_t start = 0;
+        while (start <= name.size()) {
+            const std::size_t end = name.find('/', start);
+            const std::string_view part =
+                std::string_view(name).substr(start, end == std::string::npos ? std::string::npos : end - start);
+            if (!part.empty() && glob(m, part)) return true;
+            if (end == std::string::npos) break;
+            start = end + 1;
+        }
+        return false;
+    }
+    // Path mask: the whole path or one of its parent folders matches.
+    std::string_view prefix(name);
+    while (!prefix.empty()) {
+        if (glob(m, prefix)) return true;
+        const std::size_t slash = prefix.rfind('/');
+        if (slash == std::string_view::npos) break;
+        prefix = prefix.substr(0, slash);
+    }
+    return false;
+}
+
+bool entry_passes_filters(const ExtractOptions& opts, std::string_view entry_name) {
+    const auto any = [&](const std::vector<std::string>& masks) {
+        return std::any_of(masks.begin(), masks.end(),
+                           [&](const std::string& m) { return entry_matches_mask(m, entry_name); });
+    };
+    if (!opts.include.empty() && !any(opts.include)) return false;
+    return !any(opts.exclude);
+}
 
 std::pair<std::string, std::string> split_name_for_rename(std::string_view filename) {
     const std::string lowered = detail::ascii_lower(filename);
@@ -196,6 +340,33 @@ ExtractStats extract_with(
     const std::optional<std::vector<std::string>>& selected,
     const ExtractOptions& opts,
     const Progress& progress) {
+    if (opts.needs_filter()) {
+        if (!detect_format(archive).has_value()) {
+            throw ArchiverError::unsupported("unsupported archive format: " + path_to_utf8(archive));
+        }
+        std::error_code ec;
+        fs::create_directories(dest, ec);
+        if (ec) throw ArchiverError::io("failed creating destination directory: " + ec.message());
+        const fs::path extracted = make_staging(dest);
+        auto cleanup_extracted = make_scope_guard([&]() noexcept {
+            std::error_code rem_ec;
+            fs::remove_all(extracted, rem_ec);
+        });
+        const fs::path layout = make_staging(dest);
+        auto cleanup_layout = make_scope_guard([&]() noexcept {
+            std::error_code rem_ec;
+            fs::remove_all(layout, rem_ec);
+        });
+        extract(archive, extracted, password, selected, progress);
+        ExtractStats stats{};
+        build_layout(extracted, layout, opts, stats, progress);
+        if (opts.overwrite == Overwrite::Replace) {
+            merge_replace(layout, dest, progress);
+        } else {
+            merge_dir(layout, dest, opts.overwrite == Overwrite::Rename, stats, progress);
+        }
+        return stats;
+    }
     if (opts.overwrite == Overwrite::Replace) {
         extract(archive, dest, password, selected, progress);
         return ExtractStats{};

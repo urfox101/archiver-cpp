@@ -371,7 +371,22 @@ enum class Overwrite {
 
 struct ExtractOptions {
     Overwrite overwrite{Overwrite::Replace};
+    // 7-Zip/WinRAR `e`: drop stored directories and write every file into dest.
+    bool flatten{false};
+    // 7-Zip `-i!mask` / `-x!mask` file masks. A mask without '/' matches the
+    // entry's file name at any depth; a mask with '/' matches the whole path.
+    std::vector<std::string> include{};
+    std::vector<std::string> exclude{};
+
+    [[nodiscard]] bool needs_filter() const noexcept {
+        return flatten || !include.empty() || !exclude.empty();
+    }
 };
+
+// True when `entry_name` (archive path, '/' separated) matches `mask`.
+[[nodiscard]] bool entry_matches_mask(std::string_view mask, std::string_view entry_name);
+// Applies ExtractOptions::include / exclude to an archive entry path.
+[[nodiscard]] bool entry_passes_filters(const ExtractOptions& opts, std::string_view entry_name);
 
 struct ExtractStats {
     std::uint64_t skipped{0};

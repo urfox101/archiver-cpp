@@ -153,7 +153,14 @@ void remove_from(const std::filesystem::path& dir, const std::filesystem::path& 
 // -----------------------------------------------------------------------------
 namespace shell {
 
+// Returns true when the executable carries the RT_GROUP_ICON with that ID.
+using IconProbe = std::function<bool(int resource_id)>;
+
+// Explorer registration (.reg). The one-argument form probes the running
+// executable's icon resources; tests inject a deterministic probe.
 [[nodiscard]] std::string generate_windows_reg(std::string_view exe_path);
+[[nodiscard]] std::string generate_windows_reg(std::string_view exe_path,
+                                               const IconProbe& icon_exists);
 [[nodiscard]] std::string generate_linux_desktop(std::string_view exe_path);
 [[nodiscard]] std::string generate_nautilus_script(std::string_view exe_path, std::string_view flag);
 [[nodiscard]] std::string generate_dolphin_servicemenu(std::string_view exe_path);

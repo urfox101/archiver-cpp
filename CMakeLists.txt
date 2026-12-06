@@ -95,6 +95,8 @@ add_library(archiver_core STATIC
     src/core/preview_util.cpp
     src/core/utils.cpp
     src/core/windows_shell.cpp
+    src/core/hash.cpp
+    src/core/cli_compat.cpp
 )
 target_compile_features(archiver_core PUBLIC cxx_std_20)
 target_include_directories(archiver_core
@@ -171,6 +173,7 @@ if(ARCHIVER_BUILD_TESTS)
         tests/unit/test_core.cpp
         tests/unit/test_gui_model.cpp
         tests/unit/test_utils.cpp
+        tests/unit/test_compat.cpp
         src/gui/app_args.cpp
         src/gui/gui_model.cpp
         src/gui/icon_pack.cpp

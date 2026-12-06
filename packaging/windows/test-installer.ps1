@@ -40,16 +40,27 @@ function Assert-Gui([string]$Title, [string]$Arguments) {
     }
 }
 
-function Invoke-ExplorerAction([string]$ItemPath, [string]$MenuLabel, [string]$ExpectedPath) {
-    $item = $shell.NameSpace([IO.Path]::GetDirectoryName($ItemPath)).ParseName([IO.Path]::GetFileName($ItemPath))
-    $verbs = @($item.Verbs())
-    $matches = @($verbs | Where-Object { $_.Name.Replace('&', '') -eq $MenuLabel })
-    if ($matches.Count -ne 1) { throw "Menu '$MenuLabel' missing or ambiguous for '$ItemPath'. Found: $($verbs.Name -join ', ')" }
-    $matches[0].DoIt()
+# Cascading SubCommands menus are not exposed through FolderItem.Verbs(), so run
+# the registered command line exactly as Explorer would, with %1 substituted.
+function Invoke-MenuCommand([string]$MenuKey, [string]$ItemPath, [string]$ExpectedPath) {
+    $command = Get-RegValue "$MenuKey\command"
+    if ($command -notmatch '^"([^"]+)"\s+(.*)$') { throw "Unexpected menu command under ${MenuKey}: $command" }
+    $arguments = $Matches[2].Replace('%1', $ItemPath)
+    $process = Start-Process -FilePath $Matches[1] -ArgumentList $arguments -Wait -PassThru
+    if ($process.ExitCode -ne 0) { throw "Menu command under $MenuKey exited with $($process.ExitCode)" }
     $deadline = [datetime]::UtcNow.AddSeconds(20)
     while (-not (Test-Path -LiteralPath $ExpectedPath -PathType Leaf)) {
-        if ([datetime]::UtcNow -ge $deadline) { throw "Menu '$MenuLabel' did not produce '$ExpectedPath'" }
+        if ([datetime]::UtcNow -ge $deadline) { throw "Menu command under $MenuKey did not produce '$ExpectedPath'" }
         Start-Sleep -Milliseconds 100
+    }
+}
+
+function Assert-Menu([string]$MenuKey, [string[]]$Verbs) {
+    if ((Get-RegValue $MenuKey 'MUIVerb') -ne 'Archiver' -or (Get-RegValue $MenuKey 'SubCommands') -ne '') {
+        throw "Missing Archiver cascade menu under $MenuKey"
+    }
+    foreach ($verb in $Verbs) {
+        if (-not (Test-Path -LiteralPath "$MenuKey\shell\$verb\command")) { throw "Missing menu verb $verb under $MenuKey" }
     }
 }
 
@@ -114,44 +125,56 @@ if ((Get-RegValue $registeredApps 'Archiver') -ne $capabilities) { throw 'Missin
 $progIdKey = "$classes\$progId"
 $openCommand = Get-RegValue "$progIdKey\shell\open\command"
 if ($openCommand -ne ('"{0}" --open "%1"' -f $target)) { throw "Unexpected Open With command: $openCommand" }
-$compressKeys = "$classes\*\shell\Archiver.Compress", "$classes\Directory\shell\Archiver.Compress"
-$extractKeys = foreach ($ext in $extensions) {
+$addVerbs = '60_add', '70_add_zip', '80_hash\shell\10_crc32', '80_hash\shell\20_sha256'
+$archiveVerbs = @('10_open', '20_extract_files', '30_extract_here', '40_extract_folder', '50_test') + $addVerbs
+$fileMenu = "$classes\*\shell\Archiver"
+$menuKeys = @($fileMenu, "$classes\Directory\shell\Archiver")
+foreach ($key in $menuKeys) { Assert-Menu $key $addVerbs }
+$legacyKeys = @("$classes\*\shell\Archiver.Compress", "$classes\Directory\shell\Archiver.Compress")
+foreach ($ext in $extensions) {
     if ((Get-Item -LiteralPath "$classes\$ext\OpenWithProgids").GetValueNames() -notcontains $progId -or
         (Get-RegValue "HKCU:\$capabilities\FileAssociations" $ext) -ne $progId) { throw "Missing $ext association" }
-    "$classes\SystemFileAssociations\$ext\shell\Archiver.Extract"
+    $menuKeys += "$classes\SystemFileAssociations\$ext\shell\Archiver"
+    Assert-Menu $menuKeys[-1] $archiveVerbs
+    $legacyKeys += "$classes\SystemFileAssociations\$ext\shell\Archiver.Extract"
 }
-foreach ($key in $compressKeys + $extractKeys) {
-    if (-not (Test-Path -LiteralPath "$key\command")) { throw "Missing shell action under $key" }
-}
+# Installing over v1.2 migrates its flat verbs to the cascade menu.
+Assert-Absent $legacyKeys
 
-# Use Explorer's verb objects on real shell items, including Unicode and spaces.
+# Run the registered menu commands on real items, including Unicode and spaces.
 $tempDir = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))).FullName
 $sourceDir = (New-Item -ItemType Directory -Path (Join-Path $tempDir '測試 資料')).FullName
 $source = Join-Path $sourceDir '筆記 01.txt'
 [IO.File]::WriteAllText($source, 'Archiver 安裝測試')
-$shell = New-Object -ComObject Shell.Application
-$compressLabel = 'Archiver：壓縮成 ZIP'
-Invoke-ExplorerAction $source $compressLabel "$source.zip"
+$addZip = "$fileMenu\shell\70_add_zip"
+Invoke-MenuCommand $addZip $source "$source.zip"
 $firstHash = (Get-FileHash -LiteralPath "$source.zip").Hash
-Invoke-ExplorerAction $source $compressLabel "$source (2).zip"
+Invoke-MenuCommand $addZip $source "$source (2).zip"
 if ((Get-FileHash -LiteralPath "$source.zip").Hash -ne $firstHash) { throw 'Repeated compression overwrote the first ZIP' }
-Invoke-ExplorerAction $sourceDir $compressLabel "$sourceDir.zip"
+Invoke-MenuCommand "$classes\Directory\shell\Archiver\shell\70_add_zip" $sourceDir "$sourceDir.zip"
 $archive = Join-Path $tempDir '檔案 測試.zip'
 Move-Item -LiteralPath "$source.zip" -Destination $archive
 Assert-Gui "Archiver - $([IO.Path]::GetFileName($archive))" ('--open "{0}"' -f $archive)
+$zipMenu = "$classes\SystemFileAssociations\.zip\shell\Archiver\shell"
 $extracted = Join-Path $tempDir '檔案 測試/筆記 01.txt'
-Invoke-ExplorerAction $archive 'Archiver：解壓縮到資料夾' $extracted
+Invoke-MenuCommand "$zipMenu\40_extract_folder" $archive $extracted
 if ((Get-FileHash -LiteralPath $source).Hash -ne (Get-FileHash -LiteralPath $extracted).Hash) { throw 'Explorer ZIP round trip changed the contents' }
 [IO.File]::WriteAllText($extracted, 'edited after extraction')
-Invoke-ExplorerAction $archive 'Archiver：解壓縮到資料夾' (Join-Path $tempDir '檔案 測試 (2)/筆記 01.txt')
+Invoke-MenuCommand "$zipMenu\40_extract_folder" $archive (Join-Path $tempDir '檔案 測試 (2)/筆記 01.txt')
 if ([IO.File]::ReadAllText($extracted) -ne 'edited after extraction') { throw 'Repeated extraction overwrote an edited file' }
+# Extract here renames on collision instead of overwriting.
+$here = Join-Path $tempDir '筆記 01.txt'
+Invoke-MenuCommand "$zipMenu\30_extract_here" $archive $here
+[IO.File]::WriteAllText($here, 'edited after extract here')
+Invoke-MenuCommand "$zipMenu\30_extract_here" $archive (Join-Path $tempDir '筆記 01 (2).txt')
+if ([IO.File]::ReadAllText($here) -ne 'edited after extract here') { throw 'Extract here overwrote an existing file' }
 # Keep the packaged CLI integrity check independent of the interactive shell.
 Copy-Item -LiteralPath "$sourceDir.zip" -Destination (Join-Path $tempDir 'folder.zip')
 Push-Location -LiteralPath $tempDir
 try { & (Join-Path $installDir 'rarc.exe') t folder.zip } finally { Pop-Location }
 
 Invoke-Setup (Join-Path $installDir 'unins000.exe')
-Assert-Absent (@($installDir, $shortcut, $userInstallKey, $progIdKey, "HKCU:\$capabilities") + $compressKeys + $extractKeys)
+Assert-Absent (@($installDir, $shortcut, $userInstallKey, $progIdKey, "HKCU:\$capabilities") + $menuKeys + $legacyKeys)
 foreach ($ext in $extensions) {
     $openWith = Get-Item -LiteralPath "$classes\$ext\OpenWithProgids" -ErrorAction SilentlyContinue
     if ($openWith -and $openWith.GetValueNames() -contains $progId) { throw "Uninstall left $ext pointing to Archiver" }
