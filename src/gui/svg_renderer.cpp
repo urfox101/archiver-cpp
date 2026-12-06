@@ -228,16 +228,24 @@ using D2D1CreateFactoryFn = HRESULT(WINAPI*)(
     IWICBitmap& bitmap,
     int size) noexcept {
     const UINT side = static_cast<UINT>(size);
+    UINT width = 0;
+    UINT height = 0;
+    if (FAILED(bitmap.GetSize(&width, &height))) return nullptr;
+
+    IWICBitmapSource* source = &bitmap;
     ComPtr<IWICBitmapScaler> scaler;
-    if (FAILED(factory.CreateBitmapScaler(scaler.put())) ||
-        FAILED(scaler->Initialize(&bitmap, side, side, WICBitmapInterpolationModeFant))) {
-        return nullptr;
+    if (width != side || height != side) {
+        if (FAILED(factory.CreateBitmapScaler(scaler.put())) ||
+            FAILED(scaler->Initialize(&bitmap, side, side, WICBitmapInterpolationModeFant))) {
+            return nullptr;
+        }
+        source = scaler.get();
     }
     void* pixels = nullptr;
     HBITMAP dib = create_top_down_argb_dib(size, size, &pixels);
     if (!dib) return nullptr;
     const UINT stride = side * 4;
-    if (FAILED(scaler->CopyPixels(nullptr, stride, stride * side, static_cast<BYTE*>(pixels)))) {
+    if (FAILED(source->CopyPixels(nullptr, stride, stride * side, static_cast<BYTE*>(pixels)))) {
         ::DeleteObject(dib);
         return nullptr;
     }
@@ -1820,15 +1828,41 @@ IconImageSet build_icon_image_set(
     ComInitGuard com_guard;
     ComPtr<IWICImagingFactory> wic_factory;
     std::array<ComPtr<IWICBitmap>, count> png_bitmaps;
-    if (std::any_of(pack.pngs.begin(), pack.pngs.end(), [](const auto& png) { return !png.empty(); })) {
+    std::array<decltype(png_bitmaps), kOpticalPngSizes.size()> optical_bitmaps;
+    const auto has_pngs = [](const auto& slots) {
+        return std::any_of(slots.begin(), slots.end(), [](const auto& png) { return !png.empty(); });
+    };
+    if (has_pngs(pack.pngs) ||
+        std::any_of(pack.png_variants.begin(), pack.png_variants.end(), has_pngs)) {
         wic_factory = create_wic_factory();
         if (wic_factory) {
             for (std::size_t i = 0; i < count; ++i) {
                 png_bitmaps[i] = decode_png_icon(*wic_factory.get(), pack.pngs[i]);
             }
+            for (std::size_t j = 0; j < kOpticalPngSizes.size(); ++j) {
+                const int size = kOpticalPngSizes[j];
+                if (size != large_px && size != small_tb_px && size != list_px &&
+                    size != std::max(16, large_px) && size != std::max(16, list_px)) {
+                    continue;
+                }
+                for (std::size_t i = 0; i < count; ++i) {
+                    optical_bitmaps[j][i] =
+                        decode_png_icon(*wic_factory.get(), pack.png_variants[j][i]);
+                }
+            }
         }
     }
     auto make_bitmap = [&](std::size_t index, int size) -> HBITMAP {
+        const auto variant = std::find(kOpticalPngSizes.begin(), kOpticalPngSizes.end(), size);
+        if (variant != kOpticalPngSizes.end()) {
+            const auto i = static_cast<std::size_t>(variant - kOpticalPngSizes.begin());
+            const auto& png = optical_bitmaps[i][index];
+            if (png) {
+                if (HBITMAP bmp = scale_png_icon(*wic_factory.get(), *png.get(), size)) {
+                    return bmp;
+                }
+            }
+        }
         if (const auto& png = png_bitmaps[index]; png) {
             if (HBITMAP bmp = scale_png_icon(*wic_factory.get(), *png.get(), size)) {
                 return bmp;

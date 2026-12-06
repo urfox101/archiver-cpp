@@ -84,6 +84,8 @@ static_assert(IDR_SVG_LOCK == 221);
 static_assert(IDR_SVG_DRIVE == 222);
 static_assert(IDR_SVG_FAVORITES == 223);
 static_assert(IDR_PNG_FAVORITES - IDR_PNG_APP + 1 == static_cast<int>(IconId::Count));
+constexpr std::array<int, kOpticalPngSizes.size()> kOpticalResourceBases{
+    IDR_PNG16_APP, IDR_PNG20_APP, IDR_PNG24_APP};
 #endif
 
 [[nodiscard]] constexpr bool is_xml_ws(char ch) noexcept {
@@ -361,12 +363,12 @@ bool validate_svg_document(std::string_view svg_text) noexcept {
     return false;
 }
 
-bool validate_png_icon(std::string_view bytes) noexcept {
+static unsigned png_icon_side(std::string_view bytes) noexcept {
     constexpr std::string_view header{"\x89PNG\r\n\x1a\n\x00\x00\x00\x0d" "IHDR", 16};
     constexpr std::size_t ihdr_end = 33;
     if (bytes.size() < ihdr_end || bytes.size() >= kMaxIconFileBytes ||
         !bytes.starts_with(header)) {
-        return false;
+        return 0;
     }
     const auto dimension_at = [&](std::size_t offset) {
         std::uint32_t value = 0;
@@ -376,7 +378,11 @@ bool validate_png_icon(std::string_view bytes) noexcept {
         return value;
     };
     const auto side = dimension_at(16);
-    return side > 0 && side <= kMaxPngIconSide && side == dimension_at(20);
+    return side <= kMaxPngIconSide && side == dimension_at(20) ? side : 0;
+}
+
+bool validate_png_icon(std::string_view bytes) noexcept {
+    return png_icon_side(bytes) != 0;
 }
 
 IconPack load_icon_pack_from_dir(const fs::path& dir) {
@@ -395,6 +401,7 @@ IconPack load_icon_pack_from_dir(const fs::path& dir) {
 
     std::array<std::string, kIconCount> svg_filenames{};
     std::array<std::string, kIconCount> png_filenames{};
+    decltype(pack.png_variants) variant_filenames{};
     for (std::size_t i = 0; i < kIconCount; ++i) {
         svg_filenames[i] = kCatalog[i].filename;
     }
@@ -412,6 +419,15 @@ IconPack load_icon_pack_from_dir(const fs::path& dir) {
         read_pack_metadata(*parsed, pack);
         read_pack_filenames(*parsed, "icons", svg_filenames);
         read_pack_filenames(*parsed, "pngs", png_filenames);
+        if (const auto* variants = parsed->find("png_variants")) {
+            if (!variants->is_object()) {
+                throw ArchiverError::format("pack.json 'png_variants' must be an object");
+            }
+            for (std::size_t i = 0; i < kOpticalPngSizes.size(); ++i) {
+                read_pack_filenames(*variants, std::to_string(kOpticalPngSizes[i]),
+                                    variant_filenames[i]);
+            }
+        }
     }
 
     for (std::size_t i = 0; i < kIconCount; ++i) {
@@ -428,6 +444,17 @@ IconPack load_icon_pack_from_dir(const fs::path& dir) {
                 throw ArchiverError::format("invalid PNG icon: " + path_to_utf8(png_path));
             }
             pack.pngs[i] = std::move(png);
+        }
+        for (std::size_t j = 0; j < kOpticalPngSizes.size(); ++j) {
+            if (variant_filenames[j][i].empty()) continue;
+            const fs::path variant_path = dir / utf8_to_path(variant_filenames[j][i]);
+            std::string png = read_pack_file(variant_path);
+            if (png_icon_side(png) != static_cast<unsigned>(kOpticalPngSizes[j])) {
+                throw ArchiverError::format(
+                    "expected a " + std::to_string(kOpticalPngSizes[j]) +
+                    " px PNG icon: " + path_to_utf8(variant_path));
+            }
+            pack.png_variants[j][i] = std::move(png);
         }
     }
     return pack;
@@ -480,6 +507,13 @@ void export_icon_pack(const IconPack& pack, const fs::path& dest_dir) {
             throw ArchiverError::format("cannot export invalid PNG for key '" +
                                         std::string(kCatalog[i].key) + "'");
         }
+        for (std::size_t j = 0; j < kOpticalPngSizes.size(); ++j) {
+            const auto& png = pack.png_variants[j][i];
+            if (!png.empty() && png_icon_side(png) != static_cast<unsigned>(kOpticalPngSizes[j])) {
+                throw ArchiverError::format("cannot export PNG with mismatched resolution for key '" +
+                                            std::string(kCatalog[i].key) + "'");
+            }
+        }
     }
 
     std::error_code ec;
@@ -496,7 +530,6 @@ void export_icon_pack(const IconPack& pack, const fs::path& dest_dir) {
 
     json::Value icons_obj = json::Value::object();
     json::Value pngs_obj = json::Value::object();
-    bool has_pngs = false;
     for (std::size_t i = 0; i < kIconCount; ++i) {
         const auto& spec = kCatalog[i];
         icons_obj.set(std::string(spec.key), std::string(spec.filename));
@@ -505,12 +538,30 @@ void export_icon_pack(const IconPack& pack, const fs::path& dest_dir) {
             const std::string png_filename = std::string(spec.key) + ".png";
             write_bytes_atomic(dest_dir / utf8_to_path(png_filename), pack.pngs[i]);
             pngs_obj.set(std::string(spec.key), png_filename);
-            has_pngs = true;
         }
     }
     manifest.set("icons", std::move(icons_obj));
-    if (has_pngs) {
+    if (!pngs_obj.as_object()->empty()) {
         manifest.set("pngs", std::move(pngs_obj));
+    }
+    json::Value variants = json::Value::object();
+    for (std::size_t j = 0; j < kOpticalPngSizes.size(); ++j) {
+        const std::string size = std::to_string(kOpticalPngSizes[j]);
+        json::Value slots = json::Value::object();
+        for (std::size_t i = 0; i < kIconCount; ++i) {
+            const auto& png = pack.png_variants[j][i];
+            if (png.empty()) continue;
+            const std::string key(kCatalog[i].key);
+            const std::string filename = key + "." + size + ".png";
+            write_bytes_atomic(dest_dir / utf8_to_path(filename), png);
+            slots.set(key, filename);
+        }
+        if (!slots.as_object()->empty()) {
+            variants.set(size, std::move(slots));
+        }
+    }
+    if (!variants.as_object()->empty()) {
+        manifest.set("png_variants", std::move(variants));
     }
     write_bytes_atomic(dest_dir / "pack.json", manifest.dump(2) + "\n");
 }
@@ -536,6 +587,13 @@ IconPack load_embedded_icon_pack() {
         std::string png = read_embedded_rcdata(IDR_PNG_APP + static_cast<int>(i), true);
         if (validate_png_icon(png)) {
             pack.pngs[i] = std::move(png);
+        }
+        for (std::size_t j = 0; j < kOpticalPngSizes.size(); ++j) {
+            std::string variant =
+                read_embedded_rcdata(kOpticalResourceBases[j] + static_cast<int>(i), true);
+            if (png_icon_side(variant) == static_cast<unsigned>(kOpticalPngSizes[j])) {
+                pack.png_variants[j][i] = std::move(variant);
+            }
         }
     }
     return pack;

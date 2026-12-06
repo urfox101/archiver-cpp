@@ -25,6 +25,7 @@ constexpr const char* extensions[] = {".zip",  ".jar", ".tar", ".tgz", ".tbz", "
 constexpr auto prog_id = "Archiver.Archive";
 constexpr auto capabilities = "Software\\Archiver\\Capabilities";
 constexpr auto owner_key = "Software\\Archiver";
+constexpr auto owner_value = "ShellExecutable";
 const std::string classes = "Software\\Classes\\";
 
 struct RegistryValue {
@@ -73,7 +74,7 @@ std::vector<MenuVerb> add_verbs() {
         {"60_add", "加入壓縮檔…", kIconAdd, "--compress"},
         {"70_add_zip", "加入「名稱.zip」", kIconAddZip, "--shell-compress"},
         {"80_hash",
-         "CRC SHA",
+         "CRC / SHA",
          kIconHash,
          "",
          {{"10_crc32", "CRC-32", kIconHash, "--shell-hash crc32"},
@@ -133,7 +134,7 @@ std::vector<RegistryValue> registration(const std::string& exe, const IconProbe&
     const std::string id = classes + prog_id;
     const std::string icon = quoted + ",0";
     std::vector<RegistryValue> values{
-        {owner_key, "ShellExecutable", exe},
+        {owner_key, owner_value, exe},
         {id, "", "Archiver archive"},
         {id + "\\DefaultIcon", "", menu_icon(kIconFileType)},
         {id + "\\shell\\open\\command", "", quoted + " --open \"%1\""},
@@ -153,29 +154,6 @@ std::vector<RegistryValue> registration(const std::string& exe, const IconProbe&
         values.push_back({std::string(capabilities) + "\\FileAssociations", ext, prog_id});
         append_menu(values, classes + "SystemFileAssociations\\" + ext + "\\shell\\Archiver",
                     "Archiver", root_icon, verbs, quoted, menu_icon);
-    }
-    return values;
-}
-
-// The flat verbs registered by v1.1-v1.2. They are removed on register and
-// unregister; remove_value only deletes values that still match exactly.
-std::vector<RegistryValue> legacy_registration(const std::string& exe) {
-    const std::string quoted = "\"" + exe + "\"";
-    const std::string icon = quoted + ",0";
-    std::vector<RegistryValue> values;
-    const auto verb = [&](const std::string& key, const char* title, const char* flag) {
-        values.push_back({key, "MUIVerb", title});
-        values.push_back({key, "Icon", icon});
-        values.push_back({key, "MultiSelectModel", "Single"});
-        values.push_back({key + "\\command", "", quoted + " " + flag + " \"%1\""});
-    };
-    for (const auto* type : {"*", "Directory"}) {
-        verb(classes + type + "\\shell\\Archiver.Compress", "Archiver：壓縮成 ZIP",
-             "--shell-compress");
-    }
-    for (const auto* ext : extensions) {
-        verb(classes + "SystemFileAssociations\\" + ext + "\\shell\\Archiver.Extract",
-             "Archiver：解壓縮到資料夾", "--shell-extract");
     }
     return values;
 }
@@ -202,6 +180,34 @@ void check_registry(LSTATUS status, const std::string& key) {
 
 bool missing(LSTATUS status) {
     return status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND;
+}
+
+std::string previous_shell_executable() {
+    const auto key = wide(owner_key);
+    const auto name = wide(owner_value);
+    constexpr DWORD max_path_bytes = 32768U * sizeof(wchar_t);
+    DWORD bytes{};
+    auto status = RegGetValueW(HKEY_CURRENT_USER, key.c_str(), name.c_str(), RRF_RT_REG_SZ,
+                               nullptr, nullptr, &bytes);
+    if (missing(status) || status == ERROR_UNSUPPORTED_TYPE) return {};
+    check_registry(status, owner_key);
+    if (bytes < 2 * sizeof(wchar_t) || bytes > max_path_bytes || bytes % sizeof(wchar_t) != 0) {
+        return {};
+    }
+    std::wstring value(bytes / sizeof(wchar_t), L'\0');
+    status = RegGetValueW(HKEY_CURRENT_USER, key.c_str(), name.c_str(), RRF_RT_REG_SZ, nullptr,
+                          value.data(), &bytes);
+    if (missing(status) || status == ERROR_MORE_DATA || status == ERROR_UNSUPPORTED_TYPE) return {};
+    check_registry(status, owner_key);
+    if (bytes < 2 * sizeof(wchar_t) || bytes % sizeof(wchar_t) != 0) return {};
+    value.resize(bytes / sizeof(wchar_t) - 1);
+    if (value.find(L'\0') != std::wstring::npos) return {};
+    const std::filesystem::path path(value);
+    if (!path.is_absolute() ||
+        CompareStringOrdinal(path.filename().c_str(), -1, L"archiver.exe", -1, TRUE) != CSTR_EQUAL) {
+        return {};
+    }
+    return path_to_utf8(path);
 }
 
 void set_value(const RegistryValue& value) {
@@ -248,6 +254,28 @@ void remove_value(const RegistryValue& value) {
         key.resize(key.rfind('\\'));
     }
 }
+
+// The v1.1-v1.2 flat verbs can share a key name with another handler. Check the
+// entire command before touching metadata, and remove the command last for retry.
+void remove_legacy_verbs(const std::string& exe) {
+    const std::string quoted = "\"" + exe + "\"";
+    const auto remove_verb = [&](const std::string& key, const char* title, const char* flag) {
+        const RegistryValue command{key + "\\command", "", quoted + " " + flag + " \"%1\""};
+        if (!matches(command)) return;
+        remove_value({key, "MUIVerb", title});
+        remove_value({key, "Icon", quoted + ",0"});
+        remove_value({key, "MultiSelectModel", "Single"});
+        remove_value(command);
+    };
+    for (const auto* type : {"*", "Directory"}) {
+        remove_verb(classes + type + "\\shell\\Archiver.Compress", "Archiver：壓縮成 ZIP",
+                    "--shell-compress");
+    }
+    for (const auto* ext : extensions) {
+        remove_verb(classes + "SystemFileAssociations\\" + ext + "\\shell\\Archiver.Extract",
+                    "Archiver：解壓縮到資料夾", "--shell-extract");
+    }
+}
 #endif
 }  // namespace
 
@@ -280,8 +308,9 @@ std::filesystem::path executable_path() {
 
 void register_shell(const std::filesystem::path& exe_path) {
     const auto exe = path_to_utf8(exe_path);
-    const auto legacy = legacy_registration(exe);
-    for (auto it = legacy.rbegin(); it != legacy.rend(); ++it) remove_value(*it);
+    const auto previous_exe = previous_shell_executable();
+    if (!previous_exe.empty() && previous_exe != exe) remove_legacy_verbs(previous_exe);
+    remove_legacy_verbs(exe);
     const auto values = registration(exe, IconProbe{runtime_icon_probe});
     for (const auto& value : values) set_value(value);
     for (const auto* ext : extensions) {
@@ -311,8 +340,12 @@ void unregister_shell() {
         }
     };
     for (const auto* ext : extensions) remove({classes + ext, "", prog_id});
-    const auto legacy = legacy_registration(exe);
-    for (auto it = legacy.rbegin(); it != legacy.rend(); ++it) remove(*it);
+    try {
+        remove_legacy_verbs(exe);
+    } catch (const ArchiverError& error) {
+        errors += '\n';
+        errors += error.what();
+    }
     for (auto it = values.rbegin(); it != values.rend() - 1; ++it) remove(*it);
     // Keep the owner marker if a value could not be removed, so a retry can finish.
     if (errors.empty()) remove(values.front());

@@ -47,6 +47,7 @@ struct IconSpec {
 };
 
 inline constexpr unsigned kMaxPngIconSide = 512;
+inline constexpr std::array<int, 3> kOpticalPngSizes{16, 20, 24};
 
 /// SVG theme icons with optional square PNG replacements for individual slots.
 struct IconPack {
@@ -56,6 +57,7 @@ struct IconPack {
     std::filesystem::path source_dir{};
     std::array<std::string, static_cast<std::size_t>(IconId::Count)> svgs{};
     std::array<std::string, static_cast<std::size_t>(IconId::Count)> pngs{};
+    std::array<decltype(pngs), kOpticalPngSizes.size()> png_variants{};
 };
 
 /// Returns the ordered catalog of all 23 icons.
@@ -70,7 +72,7 @@ struct IconPack {
 /// Checks the PNG signature, IHDR dimensions, and file size before decoding.
 [[nodiscard]] bool validate_png_icon(std::string_view bytes) noexcept;
 
-/// Loads all SVG slots and the optional PNG files declared by pack.json's "pngs" object.
+/// Loads SVG slots and optional "pngs" and exact-resolution "png_variants" from pack.json.
 /// Throws ArchiverError if the directory or a declared asset is missing or invalid.
 [[nodiscard]] IconPack load_icon_pack_from_dir(const std::filesystem::path& dir);
 

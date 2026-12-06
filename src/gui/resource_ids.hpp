@@ -60,3 +60,8 @@
 #define IDR_PNG_LOCK               321
 #define IDR_PNG_DRIVE              322
 #define IDR_PNG_FAVORITES          323
+
+// The next 22 IDs in each range follow IconId order.
+#define IDR_PNG16_APP         401
+#define IDR_PNG20_APP         501
+#define IDR_PNG24_APP         601

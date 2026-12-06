@@ -158,6 +158,7 @@ TEST(ShellRegistrationTest, CascadingMenuMatchesWinRarAnd7Zip) {
         EXPECT_NE(block.find(quoted_exe + flag + R"( \"%1\"")"), std::string::npos) << block;
     }
     EXPECT_TRUE(has(R"(\shell\Archiver\shell\80_hash\shell\10_crc32\command])"));
+    EXPECT_TRUE(has(R"("MUIVerb"="CRC / SHA")"));
     EXPECT_TRUE(has(R"(--shell-hash crc32 \"%1\")"));
     EXPECT_TRUE(has(R"(--shell-hash sha256 \"%1\")"));
     // Plain files never get the extract verbs.

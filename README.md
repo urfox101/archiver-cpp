@@ -39,6 +39,8 @@
 
 Windows 主題延用 `pack.json` 的 `icons` SVG 對照表。可在 `pngs` 以相同鍵名指定個別 PNG，供 Windows 優先繪製。PNG 須為正方形、邊長最多 512 像素且檔案小於 1 MiB。SVG 仍可用於純 SVG 主題，或在 PNG 無法解碼時繪製該圖示。
 
+若某個圖示有針對小尺寸調整的版本，可在 `png_variants` 下使用 `"16"`、`"20"` 或 `"24"` 對應圖示鍵名與 PNG 路徑。例如 `"png_variants": {"16": {"add": "add.16.png"}}`。尺寸相符時會優先使用該版本，其餘尺寸使用一般 PNG 或 SVG。
+
 ## 快速建置
 
 ### Linux x86_64 (Release + CTest)
