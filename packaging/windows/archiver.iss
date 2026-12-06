@@ -22,6 +22,7 @@ DefaultGroupName=Archiver
 UsePreviousGroup=no
 ChangesAssociations=yes
 DisableProgramGroupPage=yes
+SetupIconFile={#ProjectRoot}assets\icons\default\app.ico
 UninstallDisplayIcon={app}\archiver.exe
 Compression=lzma2
 SolidCompression=yes
@@ -36,7 +37,10 @@ Source: "{#ProjectRoot}LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ProjectRoot}third_party\zlib\LICENSE"; DestDir: "{app}\licenses\zlib"; Flags: ignoreversion
 Source: "{#ProjectRoot}third_party\bzip2\LICENSE"; DestDir: "{app}\licenses\bzip2"; Flags: ignoreversion
 Source: "{#ProjectRoot}third_party\zstd\LICENSE"; DestDir: "{app}\licenses\zstd"; Flags: ignoreversion
-Source: "{#ProjectRoot}assets\icons\default\*"; DestDir: "{app}\themes\default"; Flags: ignoreversion
+Source: "{#ProjectRoot}assets\icons\default\*.svg"; DestDir: "{app}\themes\default"; Flags: ignoreversion
+Source: "{#ProjectRoot}assets\icons\default\*.png"; DestDir: "{app}\themes\default"; Flags: ignoreversion
+Source: "{#ProjectRoot}assets\icons\default\pack.json"; DestDir: "{app}\themes\default"; Flags: ignoreversion
+Source: "{#ProjectRoot}assets\icons\default\app.ico"; DestDir: "{app}\themes\default"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Archiver"; Filename: "{app}\archiver.exe"; WorkingDir: "{app}"

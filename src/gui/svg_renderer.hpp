@@ -46,7 +46,7 @@ struct IconImageSet {
 [[nodiscard]] HICON hbitmap_to_hicon(HBITMAP bmp, int width, int height);
 
 /// Builds toolbar (large & small) and file-list/tree ImageLists (ILC_COLOR32, all 23 icons
-/// indexed by static_cast<int>(IconId)) plus app HICONs from an IconPack.
+/// indexed by static_cast<int>(IconId)) plus app HICONs, preferring PNG where present.
 [[nodiscard]] IconImageSet build_icon_image_set(
     const IconPack& pack,
     int large_px,

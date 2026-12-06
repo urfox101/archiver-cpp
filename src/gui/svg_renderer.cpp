@@ -138,6 +138,15 @@ private:
     bool ok_{false};
 };
 
+[[nodiscard]] ComPtr<IWICImagingFactory> create_wic_factory() noexcept {
+    ComPtr<IWICImagingFactory> factory;
+    if (FAILED(::CoCreateInstance(kClsidWicImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                  kIidIWicImagingFactory, factory.put_void()))) {
+        return {};
+    }
+    return factory;
+}
+
 using D2D1CreateFactoryFn = HRESULT(WINAPI*)(
     D2D1_FACTORY_TYPE,
     REFIID,
@@ -178,6 +187,71 @@ using D2D1CreateFactoryFn = HRESULT(WINAPI*)(
     return hbm;
 }
 
+[[nodiscard]] ComPtr<IWICBitmap> decode_png_icon(
+    IWICImagingFactory& factory,
+    std::string_view png) noexcept {
+    if (!validate_png_icon(png)) return {};
+    ComPtr<IStream> stream;
+    stream.reset(::SHCreateMemStream(reinterpret_cast<const BYTE*>(png.data()),
+                                     static_cast<UINT>(png.size())));
+    if (!stream) return {};
+
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(factory.CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnLoad,
+                                               decoder.put())) ||
+        FAILED(decoder->GetFrame(0, frame.put()))) {
+        return {};
+    }
+    UINT width = 0;
+    UINT height = 0;
+    if (FAILED(frame->GetSize(&width, &height)) || width == 0 || width > kMaxPngIconSide ||
+        width != height) {
+        return {};
+    }
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(factory.CreateFormatConverter(converter.put())) ||
+        FAILED(converter->Initialize(frame.get(), kGuidWicPixelFormat32bppPBGRA,
+                                     WICBitmapDitherTypeNone, nullptr, 0.0,
+                                     WICBitmapPaletteTypeCustom))) {
+        return {};
+    }
+    ComPtr<IWICBitmap> bitmap;
+    if (FAILED(factory.CreateBitmapFromSource(converter.get(), WICBitmapCacheOnLoad, bitmap.put()))) {
+        return {};
+    }
+    return bitmap;
+}
+
+[[nodiscard]] HBITMAP scale_png_icon(
+    IWICImagingFactory& factory,
+    IWICBitmap& bitmap,
+    int size) noexcept {
+    const UINT side = static_cast<UINT>(size);
+    UINT width = 0;
+    UINT height = 0;
+    if (FAILED(bitmap.GetSize(&width, &height))) return nullptr;
+
+    IWICBitmapSource* source = &bitmap;
+    ComPtr<IWICBitmapScaler> scaler;
+    if (width != side || height != side) {
+        if (FAILED(factory.CreateBitmapScaler(scaler.put())) ||
+            FAILED(scaler->Initialize(&bitmap, side, side, WICBitmapInterpolationModeFant))) {
+            return nullptr;
+        }
+        source = scaler.get();
+    }
+    void* pixels = nullptr;
+    HBITMAP dib = create_top_down_argb_dib(size, size, &pixels);
+    if (!dib) return nullptr;
+    const UINT stride = side * 4;
+    if (FAILED(source->CopyPixels(nullptr, stride, stride * side, static_cast<BYTE*>(pixels)))) {
+        ::DeleteObject(dib);
+        return nullptr;
+    }
+    return dib;
+}
+
 // -----------------------------------------------------------------------------
 // Primary Path: Direct2D 1.3 (ID2D1DeviceContext5) + WIC SVG rasterizer
 // -----------------------------------------------------------------------------
@@ -192,12 +266,8 @@ using D2D1CreateFactoryFn = HRESULT(WINAPI*)(
 
     ComInitGuard com_guard;
 
-    ComPtr<IWICImagingFactory> wic_factory;
-    if (FAILED(::CoCreateInstance(kClsidWicImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                  kIidIWicImagingFactory, wic_factory.put_void())) ||
-        !wic_factory) {
-        return nullptr;
-    }
+    const auto wic_factory = create_wic_factory();
+    if (!wic_factory) return nullptr;
 
     ComPtr<IWICBitmap> wic_bitmap;
     if (FAILED(wic_factory->CreateBitmap(static_cast<UINT>(width), static_cast<UINT>(height),
@@ -1754,20 +1824,71 @@ IconImageSet build_icon_image_set(
     int small_tb_px,
     int list_px) {
     IconImageSet set{};
-    const int count = static_cast<int>(IconId::Count);
+    constexpr auto count = static_cast<std::size_t>(IconId::Count);
+    ComInitGuard com_guard;
+    ComPtr<IWICImagingFactory> wic_factory;
+    std::array<ComPtr<IWICBitmap>, count> png_bitmaps;
+    std::array<decltype(png_bitmaps), kOpticalPngSizes.size()> optical_bitmaps;
+    const auto has_pngs = [](const auto& slots) {
+        return std::any_of(slots.begin(), slots.end(), [](const auto& png) { return !png.empty(); });
+    };
+    if (has_pngs(pack.pngs) ||
+        std::any_of(pack.png_variants.begin(), pack.png_variants.end(), has_pngs)) {
+        wic_factory = create_wic_factory();
+        if (wic_factory) {
+            for (std::size_t i = 0; i < count; ++i) {
+                png_bitmaps[i] = decode_png_icon(*wic_factory.get(), pack.pngs[i]);
+            }
+            for (std::size_t j = 0; j < kOpticalPngSizes.size(); ++j) {
+                const int size = kOpticalPngSizes[j];
+                if (size != large_px && size != small_tb_px && size != list_px &&
+                    size != std::max(16, large_px) && size != std::max(16, list_px)) {
+                    continue;
+                }
+                for (std::size_t i = 0; i < count; ++i) {
+                    optical_bitmaps[j][i] =
+                        decode_png_icon(*wic_factory.get(), pack.png_variants[j][i]);
+                }
+            }
+        }
+    }
+    auto make_bitmap = [&](std::size_t index, int size) -> HBITMAP {
+        const auto variant = std::find(kOpticalPngSizes.begin(), kOpticalPngSizes.end(), size);
+        if (variant != kOpticalPngSizes.end()) {
+            const auto i = static_cast<std::size_t>(variant - kOpticalPngSizes.begin());
+            const auto& png = optical_bitmaps[i][index];
+            if (png) {
+                if (HBITMAP bmp = scale_png_icon(*wic_factory.get(), *png.get(), size)) {
+                    return bmp;
+                }
+            }
+        }
+        if (const auto& png = png_bitmaps[index]; png) {
+            if (HBITMAP bmp = scale_png_icon(*wic_factory.get(), *png.get(), size)) {
+                return bmp;
+            }
+        }
+        return rasterize_svg_to_hbitmap(pack.svgs[index], size, size);
+    };
 
     auto build_list = [&](int px) -> HIMAGELIST {
         const int sz = std::max(8, px);
-        HIMAGELIST iml = ::ImageList_Create(sz, sz, ILC_COLOR32, count, 4);
+        HIMAGELIST iml = ::ImageList_Create(sz, sz, ILC_COLOR32, static_cast<int>(count), 4);
         if (!iml) return nullptr;
-        for (int i = 0; i < count; ++i) {
-            HBITMAP bmp = rasterize_svg_to_hbitmap(pack.svgs[static_cast<std::size_t>(i)], sz, sz);
+        for (std::size_t i = 0; i < count; ++i) {
+            HBITMAP bmp = make_bitmap(i, sz);
             if (!bmp) {
                 bmp = create_top_down_argb_dib(sz, sz, nullptr);
             }
-            if (bmp) {
-                ::ImageList_Add(iml, bmp, nullptr);
-                ::DeleteObject(bmp);
+            if (!bmp) {
+                ::ImageList_Destroy(iml);
+                return nullptr;
+            }
+            const int index = ::ImageList_Add(iml, bmp, nullptr);
+            ::DeleteObject(bmp);
+            if (index == -1) {
+                ::ImageList_Destroy(iml);
+                return nullptr;
             }
         }
         return iml;
@@ -1777,15 +1898,15 @@ IconImageSet build_icon_image_set(
     set.toolbar_small = build_list(small_tb_px);
     set.list_small = build_list(list_px);
 
-    const std::string_view app_svg = pack.svgs[static_cast<std::size_t>(IconId::App)];
+    constexpr auto app_index = static_cast<std::size_t>(IconId::App);
     const int app_lg_px = std::max(16, large_px);
     const int app_sm_px = std::max(16, list_px);
 
-    if (HBITMAP lg_bmp = rasterize_svg_to_hbitmap(app_svg, app_lg_px, app_lg_px)) {
+    if (HBITMAP lg_bmp = make_bitmap(app_index, app_lg_px)) {
         set.app_icon_large = hbitmap_to_hicon(lg_bmp, app_lg_px, app_lg_px);
         ::DeleteObject(lg_bmp);
     }
-    if (HBITMAP sm_bmp = rasterize_svg_to_hbitmap(app_svg, app_sm_px, app_sm_px)) {
+    if (HBITMAP sm_bmp = make_bitmap(app_index, app_sm_px)) {
         set.app_icon_small = hbitmap_to_hicon(sm_bmp, app_sm_px, app_sm_px);
         ::DeleteObject(sm_bmp);
     }

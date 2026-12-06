@@ -444,13 +444,10 @@ void apply_icon_pack_and_build_images(WindowState& st) {
         ::DestroyIcon(st.up_btn_icon);
         st.up_btn_icon = nullptr;
     }
-    const std::size_t up_idx = static_cast<std::size_t>(archiver::gui::IconId::Up);
-    if (up_idx < st.active_pack.svgs.size() && !st.active_pack.svgs[up_idx].empty()) {
-        const int up_px = scale_px(16, st.dpi);
-        if (HBITMAP bmp = archiver::gui::rasterize_svg_to_hbitmap(st.active_pack.svgs[up_idx], up_px, up_px)) {
-            st.up_btn_icon = archiver::gui::hbitmap_to_hicon(bmp, up_px, up_px);
-            ::DeleteObject(bmp);
-        }
+    if (st.icons.list_small) {
+        st.up_btn_icon = ::ImageList_GetIcon(st.icons.list_small,
+                                           static_cast<int>(archiver::gui::IconId::Up),
+                                           ILD_TRANSPARENT);
     }
 
     HICON big_ico = st.icons.app_icon_large;
@@ -476,7 +473,7 @@ void apply_icon_pack_and_build_images(WindowState& st) {
                        MAKELPARAM(scale_px(10, st.dpi), scale_px(6, st.dpi)));
         ::SendMessageW(st.toolbar, TB_AUTOSIZE, 0, 0);
     }
-    if (st.up_button && st.up_btn_icon) {
+    if (st.up_button) {
         ::SendMessageW(st.up_button, BM_SETIMAGE, IMAGE_ICON,
                        reinterpret_cast<LPARAM>(st.up_btn_icon));
     }
@@ -809,7 +806,7 @@ void rebuild_theme_menu(WindowState& st) {
     st.discovered_themes = collect_discovered_themes();
 
     const UINT def_flags = MF_STRING | (st.prefs.theme_dir.empty() ? MF_CHECKED : MF_UNCHECKED);
-    ::AppendMenuW(st.theme_menu, def_flags, IDM_OPT_THEME_DEFAULT, L"預設 SVG 圖示包");
+    ::AppendMenuW(st.theme_menu, def_flags, IDM_OPT_THEME_DEFAULT, L"預設圖示包");
 
     if (!st.discovered_themes.empty()) {
         ::AppendMenuW(st.theme_menu, MF_SEPARATOR, 0, nullptr);
@@ -825,7 +822,7 @@ void rebuild_theme_menu(WindowState& st) {
     }
     ::AppendMenuW(st.theme_menu, MF_SEPARATOR, 0, nullptr);
     ::AppendMenuW(st.theme_menu, MF_STRING, IDM_OPT_THEME_RELOAD, L"重新載入圖示包");
-    ::AppendMenuW(st.theme_menu, MF_STRING, IDM_OPT_THEME_EXPORT, L"匯出目前 SVG 圖示包...");
+    ::AppendMenuW(st.theme_menu, MF_STRING, IDM_OPT_THEME_EXPORT, L"匯出目前圖示包...");
 }
 
 std::vector<std::size_t> selected_row_indices(const WindowState& st) {
@@ -2437,7 +2434,7 @@ void populate_toolbar_buttons(WindowState& st) {
 }
 
 void create_toolbar(WindowState& st, HINSTANCE hinst) {
-    // TBSTYLE_FLAT | TBSTYLE_TOOLTIPS WITHOUT TBSTYLE_LIST so labels render BELOW SVG icons
+    // Keep labels below icons by omitting TBSTYLE_LIST.
     st.toolbar = ::CreateWindowExW(
         0, TOOLBARCLASSNAMEW, nullptr,
         WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_TOOLTIPS | CCS_TOP | CCS_NODIVIDER,
@@ -3165,20 +3162,20 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     load_selected_or_default_pack(*st, st->prefs.theme_dir, true);
                     rebuild_theme_menu(*st);
                     layout_children(*st);
-                    st->status_message = L"已重新載入 SVG 圖示包";
+                    st->status_message = L"已重新載入圖示包";
                     update_status_bar(*st);
                     return 0;
 
                 case IDM_OPT_THEME_EXPORT:
-                    if (auto dst = pick_folder(hwnd, L"選擇匯出目前 SVG 圖示包的資料夾")) {
+                    if (auto dst = pick_folder(hwnd, L"選擇匯出目前圖示包的資料夾")) {
                         try {
                             archiver::gui::export_icon_pack(st->active_pack, *dst);
                             rebuild_theme_menu(*st);
                             ::MessageBoxW(
                                 hwnd,
-                                (L"已匯出全部 23 個 SVG 圖示與 pack.json 至：\r\n" + dst->wstring())
+                                (L"已匯出圖示與 pack.json 至：\r\n" + dst->wstring())
                                     .c_str(),
-                                L"匯出 SVG 圖示包", MB_OK | MB_ICONINFORMATION);
+                                L"匯出圖示包", MB_OK | MB_ICONINFORMATION);
                         } catch (const std::exception& e) {
                             ::MessageBoxW(hwnd, utf8_to_wide(e.what()).c_str(), L"匯出失敗",
                                           MB_OK | MB_ICONERROR);
