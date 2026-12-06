@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(archiver-cpp VERSION 1.2.1 LANGUAGES C CXX)
+project(archiver-cpp VERSION 1.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -138,13 +138,23 @@ set(ARCHIVER_APP_SOURCES
     src/gui/main.cpp
 )
 if(WIN32)
-    configure_file(src/gui/resources.rc.in "${CMAKE_CURRENT_BINARY_DIR}/resources.rc" @ONLY)
+    set(ARCHIVER_RESOURCE_SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/resources.rc")
+    configure_file(src/gui/resources.rc.in "${ARCHIVER_RESOURCE_SCRIPT}" @ONLY)
+    # Resource compilers do not consistently report files referenced by ICON and RCDATA.
+    file(GLOB ARCHIVER_ICON_ASSETS CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/default/*.ico"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/default/*.png"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/default/*.svg"
+    )
+    set_property(SOURCE "${ARCHIVER_RESOURCE_SCRIPT}" PROPERTY OBJECT_DEPENDS
+        "${ARCHIVER_ICON_ASSETS};${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/default/pack.json;${CMAKE_CURRENT_SOURCE_DIR}/src/gui/app.manifest;${CMAKE_CURRENT_SOURCE_DIR}/src/gui/resource_ids.hpp"
+    )
     list(APPEND ARCHIVER_APP_SOURCES
         src/gui/svg_renderer.cpp
         src/gui/win32_dialogs.cpp
         src/gui/win32_gui.cpp
         src/gui/explorer_actions.cpp
-        "${CMAKE_CURRENT_BINARY_DIR}/resources.rc"
+        "${ARCHIVER_RESOURCE_SCRIPT}"
     )
 endif()
 
@@ -172,6 +182,7 @@ if(ARCHIVER_BUILD_TESTS)
     add_executable(archiver_unit_tests
         tests/unit/test_core.cpp
         tests/unit/test_gui_model.cpp
+        tests/unit/test_icon_pack.cpp
         tests/unit/test_utils.cpp
         tests/unit/test_compat.cpp
         src/gui/app_args.cpp

@@ -1,5 +1,15 @@
 #pragma once
 #define IDI_APP_ICON           101
+#define IDI_MENU_ROOT              110
+#define IDI_MENU_OPEN              111
+#define IDI_MENU_EXTRACT_FILES     112
+#define IDI_MENU_EXTRACT_HERE      113
+#define IDI_MENU_EXTRACT_FOLDER    114
+#define IDI_MENU_TEST              115
+#define IDI_MENU_ADD               116
+#define IDI_MENU_ADD_ZIP           117
+#define IDI_MENU_HASH              118
+#define IDI_FILETYPE_ARCHIVE       120
 #define IDR_APP_MANIFEST       1
 #define IDR_SVG_PACK_MANIFEST  200
 #define IDR_SVG_APP            201
@@ -25,3 +35,28 @@
 #define IDR_SVG_LOCK           221
 #define IDR_SVG_DRIVE          222
 #define IDR_SVG_FAVORITES      223
+
+// Keep PNG IDs contiguous in IconId order.
+#define IDR_PNG_APP                301
+#define IDR_PNG_ADD                302
+#define IDR_PNG_EXTRACT_TO         303
+#define IDR_PNG_TEST               304
+#define IDR_PNG_VIEW               305
+#define IDR_PNG_DELETE             306
+#define IDR_PNG_FIND               307
+#define IDR_PNG_WIZARD             308
+#define IDR_PNG_INFO               309
+#define IDR_PNG_COMMENT            310
+#define IDR_PNG_CONVERT            311
+#define IDR_PNG_PASSWORD           312
+#define IDR_PNG_REPORT             313
+#define IDR_PNG_UP                 314
+#define IDR_PNG_FOLDER_CLOSED      315
+#define IDR_PNG_FOLDER_OPEN        316
+#define IDR_PNG_ARCHIVE            317
+#define IDR_PNG_FILE_GENERIC       318
+#define IDR_PNG_FILE_TEXT          319
+#define IDR_PNG_FILE_IMAGE         320
+#define IDR_PNG_LOCK               321
+#define IDR_PNG_DRIVE              322
+#define IDR_PNG_FAVORITES          323
