@@ -1,4 +1,6 @@
 #include "archiver/archive_ops.hpp"
+#include "archiver/cli_compat.hpp"
+#include "archiver/hash.hpp"
 #include "archiver/utils.hpp"
 
 #include <cstdio>
@@ -29,10 +31,13 @@ void print_usage() {
         << "Commands:\n"
         << "  l  <archive> [-p password]                              列出內容\n"
         << "  t  <archive> [-p password]                              測試壓縮檔完整性\n"
-        << "  x  <archive> [-o dir] [-p pw] [--overwrite replace|skip|rename] [entries...]\n"
-        << "                                                          解壓縮\n"
-        << "  c  <output> <inputs...> [-l level] [-p password]        建立壓縮檔\n"
-        << "  a  <archive> <inputs...> [--prefix dir] [-l lvl] [-p pw] 加入檔案\n"
+        << "  x  <archive> [-o dir] [-p pw] [--overwrite replace|skip|rename] [entries|masks...]\n"
+        << "                                                          解壓縮（保留路徑）\n"
+        << "  e  <archive> [same options as x]                        解壓縮（不含路徑，全部放入輸出資料夾）\n"
+        << "  c  <output> <inputs...> [-f fmt] [-l level] [-p password] 建立壓縮檔\n"
+        << "  a  <archive> <inputs...> [--prefix dir] [-f fmt] [-l lvl] [-p pw]\n"
+        << "                                                          加入檔案（壓縮檔不存在時建立）\n"
+        << "  h  <files/folders...> [--algo crc32|sha1|sha256]        計算檔案 CRC/SHA 校驗值\n"
         << "  d  <archive> <entries...> [-p password]                 刪除壓縮檔內項目\n"
         << "  comment show <archive>                                  顯示 ZIP 註解\n"
         << "  comment set <archive> -m <message>                      設定 ZIP 註解\n"
@@ -44,6 +49,12 @@ void print_usage() {
         << "  report <archive> [-o file.txt|csv|html] [-p password]   產生內容報告\n"
         << "  preview <archive> <entry> [--max N] [-p password]       預覽單一項目\n"
         << "  info <archive> [-p password]                            顯示壓縮檔統計資訊\n\n"
+        << "  l/x/e filters: --include <mask> --exclude <mask> (repeatable)\n\n"
+        << "7-Zip / WinRAR switches are accepted as well, for example:\n"
+        << "  rarc x backup.zip -oout -pSecret -y -x!*.log     rarc a docs.zip docs -tzip -mx9\n"
+        << "  rarc e photos.tar.gz -oflat -aou -i!*.jpg        rarc h -scrcSHA256 file.iso\n"
+        << "  -o<dir> -p<pw> -mx<N> -m<N> -t<type> -y -aoa -aos -aou -aot -o+ -o- -i!m -x!m -ir!m\n"
+        << "  -xr!m -n<m> -x<m> -scrc<method> -r -bd (always recursive)\n\n"
         << "Exit codes: 0 ok | 1 failed | 2 usage error | 3 password error | 4 partial batch\n";
 }
 
@@ -127,6 +138,23 @@ std::optional<int> parse_int_arg(std::string_view s) {
     return std::nullopt;
 }
 
+// Applies a 7-Zip style `-t<type>`: adds the extension when the name has none
+// and rejects a name whose extension names another format.
+std::optional<std::string> apply_archive_type(fs::path& archive,
+                                              const std::optional<archiver::Format>& type) {
+    if (!type) return std::nullopt;
+    const auto current = archiver::detect_format(archive);
+    if (!current) {
+        archive += archiver::utf8_to_path("." + std::string(archiver::extension(*type)));
+        return std::nullopt;
+    }
+    if (*current != *type) {
+        return "archive name " + archiver::path_to_utf8(archive.filename()) + " does not match type " +
+               std::string(archiver::extension(*type));
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -150,24 +178,41 @@ int main(int argc, char** argv) {
         return kExitOk;
     }
 
-    const std::string& cmd = args[0];
+    const std::string cmd = args[0];
+    {
+        const std::vector<std::string> rest(args.begin() + 1, args.end());
+        auto normalized = archiver::cli::normalize_switches(rest);
+        if (normalized.error) return emit_usage_error(*normalized.error);
+        args.resize(1);
+        args.insert(args.end(), normalized.args.begin(), normalized.args.end());
+    }
     const auto progress = archiver::Progress::none();
 
     try {
         if (cmd == "l") {
             std::optional<fs::path> archive;
             std::optional<std::string> pw;
+            archiver::ExtractOptions filter{};
             for (std::size_t i = 1; i < args.size(); ++i) {
                 if ((args[i] == "-p" || args[i] == "--password") && i + 1 < args.size()) {
                     pw = args[++i];
+                } else if (args[i] == "--include" && i + 1 < args.size()) {
+                    filter.include.push_back(args[++i]);
+                } else if (args[i] == "--exclude" && i + 1 < args.size()) {
+                    filter.exclude.push_back(args[++i]);
                 } else if (!args[i].starts_with("-") && !archive) {
                     archive = archiver::utf8_to_path(args[i]);
+                } else if (!args[i].starts_with("-")) {
+                    filter.include.push_back(args[i]);
                 } else {
                     return emit_usage_error("unexpected argument for 'l': " + args[i]);
                 }
             }
             if (!archive) return emit_usage_error("'l' requires <archive>");
-            const auto entries = archiver::list(*archive, pw);
+            auto entries = archiver::list(*archive, pw);
+            std::erase_if(entries, [&](const archiver::Entry& e) {
+                return !archiver::entry_passes_filters(filter, e.name);
+            });
             if (json_out) {
                 archiver::json::Value arr = archiver::json::Value::array();
                 for (const auto& e : entries) {
@@ -234,12 +279,14 @@ int main(int argc, char** argv) {
             return kExitOk;
         }
 
-        if (cmd == "x") {
+        if (cmd == "x" || cmd == "e") {
             std::optional<fs::path> archive;
             fs::path out_dir(".");
             std::optional<std::string> pw;
             archiver::Overwrite ow = archiver::Overwrite::Replace;
             std::vector<std::string> selected;
+            archiver::ExtractOptions opts{};
+            opts.flatten = (cmd == "e");
 
             for (std::size_t i = 1; i < args.size(); ++i) {
                 if ((args[i] == "-o" || args[i] == "--out") && i + 1 < args.size()) {
@@ -250,18 +297,24 @@ int main(int argc, char** argv) {
                     const auto parsed = archiver::parse_overwrite(args[++i]);
                     if (!parsed) return emit_usage_error("invalid --overwrite mode");
                     ow = *parsed;
+                } else if (args[i] == "--include" && i + 1 < args.size()) {
+                    opts.include.push_back(args[++i]);
+                } else if (args[i] == "--exclude" && i + 1 < args.size()) {
+                    opts.exclude.push_back(args[++i]);
                 } else if (!args[i].starts_with("-")) {
                     if (!archive) archive = archiver::utf8_to_path(args[i]);
+                    else if (archiver::cli::has_wildcard(args[i])) opts.include.push_back(args[i]);
                     else selected.push_back(args[i]);
                 } else {
-                    return emit_usage_error("unknown option for 'x': " + args[i]);
+                    return emit_usage_error("unknown option for '" + cmd + "': " + args[i]);
                 }
             }
-            if (!archive) return emit_usage_error("'x' requires <archive>");
+            if (!archive) return emit_usage_error("'" + cmd + "' requires <archive>");
+            opts.overwrite = ow;
             const std::optional<std::vector<std::string>> sel_opt =
                 selected.empty() ? std::nullopt : std::optional<std::vector<std::string>>(selected);
-            const auto stats = archiver::extract_with(*archive, out_dir, pw, sel_opt,
-                                                      archiver::ExtractOptions{ow}, progress);
+            const auto stats =
+                archiver::extract_with(*archive, out_dir, pw, sel_opt, opts, progress);
             if (json_out) {
                 archiver::json::Value root = archiver::json::Value::object();
                 root.set("ok", true);
@@ -283,8 +336,12 @@ int main(int argc, char** argv) {
             std::vector<fs::path> inputs;
             std::optional<int> level;
             std::optional<std::string> pw;
+            std::optional<archiver::Format> type;
             for (std::size_t i = 1; i < args.size(); ++i) {
-                if ((args[i] == "-l" || args[i] == "--level") && i + 1 < args.size()) {
+                if ((args[i] == "-f" || args[i] == "--format") && i + 1 < args.size()) {
+                    type = archiver::parse_writable_format(args[++i]);
+                    if (!type) return emit_usage_error("unknown archive type: " + args[i]);
+                } else if ((args[i] == "-l" || args[i] == "--level") && i + 1 < args.size()) {
                     level = parse_int_arg(args[++i]);
                     if (!level) return emit_usage_error("invalid compression level");
                 } else if ((args[i] == "-p" || args[i] == "--password") && i + 1 < args.size()) {
@@ -297,6 +354,7 @@ int main(int argc, char** argv) {
                 }
             }
             if (!output || inputs.empty()) return emit_usage_error("'c' requires <output> <inputs...>");
+            if (const auto err = apply_archive_type(*output, type)) return emit_usage_error(*err);
             const auto fmt = archiver::detect_format(*output);
             if (!fmt) {
                 return emit_error(json_out, archiver::ErrorKind::Unsupported,
@@ -318,9 +376,13 @@ int main(int argc, char** argv) {
             std::string prefix;
             std::optional<int> level;
             std::optional<std::string> pw;
+            std::optional<archiver::Format> type;
             for (std::size_t i = 1; i < args.size(); ++i) {
                 if (args[i] == "--prefix" && i + 1 < args.size()) {
                     prefix = args[++i];
+                } else if ((args[i] == "-f" || args[i] == "--format") && i + 1 < args.size()) {
+                    type = archiver::parse_writable_format(args[++i]);
+                    if (!type) return emit_usage_error("unknown archive type: " + args[i]);
                 } else if ((args[i] == "-l" || args[i] == "--level") && i + 1 < args.size()) {
                     level = parse_int_arg(args[++i]);
                     if (!level) return emit_usage_error("invalid level");
@@ -334,12 +396,20 @@ int main(int argc, char** argv) {
                 }
             }
             if (!archive || inputs.empty()) return emit_usage_error("'a' requires <archive> <inputs...>");
+            if (const auto err = apply_archive_type(*archive, type)) return emit_usage_error(*err);
             const auto fmt = archiver::detect_format(*archive);
             if (!fmt) {
                 return emit_error(json_out, archiver::ErrorKind::Unsupported,
                                   "unsupported format: " + archiver::path_to_utf8(*archive));
             }
-            archiver::add(*archive, inputs, prefix, archiver::CreateOptions{*fmt, level, pw}, progress);
+            const archiver::CreateOptions create_opts{*fmt, level, pw};
+            std::error_code exists_ec;
+            if (prefix.empty() && !fs::exists(*archive, exists_ec)) {
+                // 7-Zip and WinRAR create the archive when it does not exist yet.
+                archiver::create(*archive, inputs, create_opts, progress);
+            } else {
+                archiver::add(*archive, inputs, prefix, create_opts, progress);
+            }
             if (json_out) {
                 archiver::json::Value arr = archiver::json::Value::array();
                 for (const auto& inp : inputs) arr.push_back(archiver::path_to_utf8(inp));
@@ -691,6 +761,52 @@ int main(int argc, char** argv) {
                           << "Size:    " << archiver::format_human_size(total_sz) << " -> "
                           << archiver::format_human_size(comp_sz) << " (" << std::fixed
                           << std::setprecision(1) << ratio << "%)\n";
+            }
+            return kExitOk;
+        }
+
+        if (cmd == "h") {
+            std::vector<fs::path> inputs;
+            auto algo = archiver::hash::Algorithm::Crc32;
+            for (std::size_t i = 1; i < args.size(); ++i) {
+                if (args[i] == "--algo" && i + 1 < args.size()) {
+                    const auto parsed = archiver::hash::parse_algorithm(args[++i]);
+                    if (!parsed) return emit_usage_error("unknown hash method: " + args[i]);
+                    algo = *parsed;
+                } else if (!args[i].starts_with("-")) {
+                    inputs.push_back(archiver::utf8_to_path(args[i]));
+                } else {
+                    return emit_usage_error("unknown option for 'h': " + args[i]);
+                }
+            }
+            if (inputs.empty()) return emit_usage_error("'h' requires <files/folders...>");
+            const auto digests = archiver::hash::digest_paths(algo, inputs);
+            const std::string label(archiver::hash::algorithm_label(algo));
+            std::uint64_t total = 0;
+            for (const auto& d : digests) total += d.size;
+            if (json_out) {
+                archiver::json::Value arr = archiver::json::Value::array();
+                for (const auto& d : digests) {
+                    archiver::json::Value item = archiver::json::Value::object();
+                    item.set("path", archiver::path_to_utf8(d.path));
+                    item.set("size", d.size);
+                    item.set("digest", d.hex);
+                    arr.push_back(std::move(item));
+                }
+                archiver::json::Value root = archiver::json::Value::object();
+                root.set("ok", true);
+                root.set("algorithm", label);
+                root.set("files", static_cast<std::uint64_t>(digests.size()));
+                root.set("total_size", total);
+                root.set("results", std::move(arr));
+                std::cout << root.dump() << '\n';
+            } else {
+                for (const auto& d : digests) {
+                    std::cout << d.hex << ' ' << std::setw(14) << d.size << "  "
+                              << archiver::path_to_utf8(d.path) << '\n';
+                }
+                std::cout << label << " of " << digests.size() << " file(s), " << total
+                          << " bytes\n";
             }
             return kExitOk;
         }

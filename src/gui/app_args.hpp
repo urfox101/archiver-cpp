@@ -40,6 +40,9 @@ int run_win32_gui(const std::optional<std::filesystem::path>& initial_archive);
 int run_win32_gui(const Invocation& invocation);
 std::vector<std::string> windows_arguments();
 int run_explorer_action(const std::filesystem::path& input, bool compress);
+int run_shell_extract_here(const std::filesystem::path& archive);
+int run_shell_test(const std::filesystem::path& archive);
+int run_shell_hash(std::string_view algorithm, const std::filesystem::path& input);
 #endif
 
 }  // namespace archiver::app

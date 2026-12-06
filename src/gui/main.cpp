@@ -53,6 +53,15 @@ int run_app(int argc, char** argv) {
             return archiver::app::run_explorer_action(archiver::utf8_to_path(args[1]),
                                                      args[0] == "--shell-compress");
         }
+        if (args.size() == 2 && args[0] == "--shell-extract-here") {
+            return archiver::app::run_shell_extract_here(archiver::utf8_to_path(args[1]));
+        }
+        if (args.size() == 2 && args[0] == "--shell-test") {
+            return archiver::app::run_shell_test(archiver::utf8_to_path(args[1]));
+        }
+        if (args.size() == 3 && args[0] == "--shell-hash") {
+            return archiver::app::run_shell_hash(args[1], archiver::utf8_to_path(args[2]));
+        }
 #else
         std::vector<std::string> args;
         for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
