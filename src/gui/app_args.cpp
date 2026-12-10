@@ -15,6 +15,7 @@ constexpr std::string_view kUsage =
     "  --compress-to <fmt> <files...>     compress next to inputs without dialog\n"
     "  --test <archives...>               test archive integrity\n"
     "  --collect                          aggregate Explorer multi-select paths\n"
+    "  -- <files...>                      treat the rest as paths, even if they start with -\n"
     "  --register-shell                   install right-click menu integration\n"
     "  --unregister-shell                 remove right-click menu integration\n"
 #ifdef _WIN32
@@ -119,8 +120,14 @@ Invocation parse_invocation(std::span<const std::string> raw_args) {
         inv.files = rest_paths(idx + 2);
         return inv;
     }
-    if (first.starts_with("-")) {
+    // `--` ends option parsing: what follows is paths, even if it starts with '-'.
+    const bool terminated = first == "--";
+    if (!terminated && first.starts_with("-")) {
         throw ArchiverError::unsupported("unknown option: " + first);
+    }
+    if (terminated) {
+        ++idx;
+        if (idx >= raw_args.size()) throw ArchiverError::unsupported("-- requires files");
     }
 
     // Positional paths: single archive -> Open, multiple paths -> Compress

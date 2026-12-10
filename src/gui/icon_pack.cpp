@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <fstream>
 #include <sstream>
+#include <string_view>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -90,6 +92,151 @@ constexpr std::array<int, kOpticalPngSizes.size()> kOpticalResourceBases{
 
 [[nodiscard]] constexpr bool is_xml_ws(char ch) noexcept {
     return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+}
+
+[[nodiscard]] constexpr bool is_name_start(unsigned char ch) noexcept {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch == ':' ||
+           ch >= 0x80U;
+}
+
+[[nodiscard]] constexpr bool is_name_char(unsigned char ch) noexcept {
+    return is_name_start(ch) || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.';
+}
+
+// Returns the end of the XML name starting at pos (pos itself when there is none).
+[[nodiscard]] std::size_t scan_xml_name(std::string_view text, std::size_t pos) noexcept {
+    if (pos >= text.size() || !is_name_start(static_cast<unsigned char>(text[pos]))) return pos;
+    std::size_t end = pos + 1;
+    while (end < text.size() && is_name_char(static_cast<unsigned char>(text[end]))) ++end;
+    return end;
+}
+
+// Character data and attribute values: every '&' starts one of the five predefined
+// entity references or a numeric character reference; no DTD means no other names.
+[[nodiscard]] bool references_are_valid(std::string_view text) noexcept {
+    for (std::size_t amp = text.find('&'); amp != std::string_view::npos; amp = text.find('&', amp + 1)) {
+        const std::size_t semi = text.find(';', amp + 1);
+        if (semi == std::string_view::npos) return false;
+        const std::string_view ref = text.substr(amp + 1, semi - amp - 1);
+        if (ref == "lt" || ref == "gt" || ref == "amp" || ref == "quot" || ref == "apos") continue;
+        if (ref.size() >= 2 && ref[0] == '#') {
+            const bool hex = ref[1] == 'x';
+            const std::string_view digits = ref.substr(hex ? 2 : 1);
+            if (digits.empty()) return false;
+            for (const char ch : digits) {
+                const bool ok = (ch >= '0' && ch <= '9') ||
+                                (hex && ((ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')));
+                if (!ok) return false;
+            }
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+// Checks the document from the root start tag at `pos` to the end: start and end
+// tags nest and match by name, the root is <svg>, attributes are quoted, unique and
+// free of '<', and after the root only whitespace, comments and PIs remain. This is
+// the structure the Direct2D SVG parser needs; the GDI+ fallback is more lenient.
+[[nodiscard]] bool xml_body_is_well_formed(std::string_view text, std::size_t pos) {
+    for (const char ch : text) {
+        const auto u = static_cast<unsigned char>(ch);
+        if (u < 0x20U && !is_xml_ws(ch)) return false;
+    }
+    std::vector<std::string_view> open;
+    bool root_seen = false;
+    bool root_closed = false;
+    while (pos < text.size()) {
+        const std::size_t lt = text.find('<', pos);
+        const std::string_view chars =
+            text.substr(pos, lt == std::string_view::npos ? std::string_view::npos : lt - pos);
+        if (open.empty()) {
+            for (const char ch : chars) {
+                if (!is_xml_ws(ch)) return false;  // text outside the root element
+            }
+        } else if (!references_are_valid(chars) || chars.find("]]>") != std::string_view::npos) {
+            return false;
+        }
+        if (lt == std::string_view::npos) break;
+        pos = lt;
+
+        if (text.substr(pos, 4) == "<!--") {
+            const std::size_t end = text.find("--", pos + 4);
+            if (end == std::string_view::npos || text.substr(end, 3) != "-->") return false;
+            pos = end + 3;
+            continue;
+        }
+        if (text.substr(pos, 2) == "<?") {
+            const std::size_t end = text.find("?>", pos + 2);
+            if (end == std::string_view::npos) return false;
+            pos = end + 2;
+            continue;
+        }
+        if (root_closed) return false;  // a second element or markup after the root
+        if (text.substr(pos, 9) == "<![CDATA[") {
+            if (open.empty()) return false;
+            const std::size_t end = text.find("]]>", pos + 9);
+            if (end == std::string_view::npos) return false;
+            pos = end + 3;
+            continue;
+        }
+        if (text.substr(pos, 2) == "<!") return false;  // no DOCTYPE inside the root
+        if (text.substr(pos, 2) == "</") {
+            const std::size_t name_end = scan_xml_name(text, pos + 2);
+            const std::string_view name = text.substr(pos + 2, name_end - pos - 2);
+            if (name.empty() || open.empty() || open.back() != name) return false;
+            pos = name_end;
+            while (pos < text.size() && is_xml_ws(text[pos])) ++pos;
+            if (pos >= text.size() || text[pos] != '>') return false;
+            ++pos;
+            open.pop_back();
+            root_closed = open.empty();
+            continue;
+        }
+
+        const std::size_t name_end = scan_xml_name(text, pos + 1);
+        const std::string_view name = text.substr(pos + 1, name_end - pos - 1);
+        if (name.empty()) return false;
+        if (!root_seen && name != "svg") return false;
+        root_seen = true;
+        pos = name_end;
+        std::vector<std::string_view> attrs;
+        for (;;) {
+            const std::size_t ws_start = pos;
+            while (pos < text.size() && is_xml_ws(text[pos])) ++pos;
+            if (pos >= text.size()) return false;
+            if (text[pos] == '>') {
+                ++pos;
+                open.push_back(name);
+                break;
+            }
+            if (text.substr(pos, 2) == "/>") {
+                pos += 2;
+                root_closed = open.empty();
+                break;
+            }
+            if (pos == ws_start) return false;  // attributes are separated by whitespace
+            const std::size_t attr_end = scan_xml_name(text, pos);
+            const std::string_view attr = text.substr(pos, attr_end - pos);
+            if (attr.empty()) return false;
+            if (std::find(attrs.begin(), attrs.end(), attr) != attrs.end()) return false;
+            attrs.push_back(attr);
+            pos = attr_end;
+            while (pos < text.size() && is_xml_ws(text[pos])) ++pos;
+            if (pos >= text.size() || text[pos] != '=') return false;
+            ++pos;
+            while (pos < text.size() && is_xml_ws(text[pos])) ++pos;
+            if (pos >= text.size() || (text[pos] != '"' && text[pos] != '\'')) return false;
+            const char quote = text[pos];
+            const std::size_t close = text.find(quote, pos + 1);
+            if (close == std::string_view::npos) return false;
+            const std::string_view value = text.substr(pos + 1, close - pos - 1);
+            if (value.find('<') != std::string_view::npos || !references_are_valid(value)) return false;
+            pos = close + 1;
+        }
+    }
+    return root_closed && open.empty();
 }
 
 [[nodiscard]] bool has_svg_extension_ci(const fs::path& p) {
@@ -288,79 +435,11 @@ bool validate_svg_document(std::string_view svg_text) noexcept {
         }
     }
 
-    // Root element must be <svg ...> or <svg>.
-    if (pos + 4 > svg_text.size() || svg_text.substr(pos, 4) != "<svg") {
-        return false;
+    try {
+        return xml_body_is_well_formed(svg_text, pos);
+    } catch (...) {
+        return false;  // allocation failure: treat as unusable
     }
-    if (pos + 4 == svg_text.size()) {
-        return false;
-    }
-    const char after_tag = svg_text[pos + 4];
-    if (!is_xml_ws(after_tag) && after_tag != '>' && after_tag != '/') {
-        return false;
-    }
-
-    // Scan opening <svg ...> tag respecting quoted attributes.
-    std::size_t cursor = pos + 4;
-    char quote = '\0';
-    std::size_t open_gt = std::string_view::npos;
-    while (cursor < svg_text.size()) {
-        const char ch = svg_text[cursor];
-        if (quote != '\0') {
-            if (ch == quote) quote = '\0';
-        } else {
-            if (ch == '"' || ch == '\'') {
-                quote = ch;
-            } else if (ch == '<') {
-                return false;
-            } else if (ch == '>') {
-                open_gt = cursor;
-                break;
-            }
-        }
-        ++cursor;
-    }
-    if (open_gt == std::string_view::npos || quote != '\0') {
-        return false;
-    }
-
-    // Self-closing <svg ... />
-    if (open_gt > pos + 4 && svg_text[open_gt - 1] == '/') {
-        return true;
-    }
-
-    // Otherwise require a closing </svg> tag (ignoring comments/CDATA).
-    std::size_t scan = open_gt + 1;
-    while (scan < svg_text.size()) {
-        const std::size_t lt = svg_text.find('<', scan);
-        if (lt == std::string_view::npos) {
-            return false;
-        }
-        if (svg_text.substr(lt, 4) == "<!--") {
-            const std::size_t end = svg_text.find("-->", lt + 4);
-            if (end == std::string_view::npos) return false;
-            scan = end + 3;
-            continue;
-        }
-        if (svg_text.substr(lt, 9) == "<![CDATA[") {
-            const std::size_t end = svg_text.find("]]>", lt + 9);
-            if (end == std::string_view::npos) return false;
-            scan = end + 3;
-            continue;
-        }
-        if (svg_text.substr(lt, 5) == "</svg") {
-            std::size_t close = lt + 5;
-            while (close < svg_text.size() && is_xml_ws(svg_text[close])) {
-                ++close;
-            }
-            if (close < svg_text.size() && svg_text[close] == '>') {
-                return true;
-            }
-            return false;
-        }
-        scan = lt + 1;
-    }
-    return false;
 }
 
 static unsigned png_icon_side(std::string_view bytes) noexcept {

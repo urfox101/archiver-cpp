@@ -1,4 +1,5 @@
 #include "archiver/archive_ops.hpp"
+#include "archiver/tar_codec.hpp"
 #include "archiver/utils.hpp"
 
 #include <algorithm>
@@ -52,10 +53,13 @@ namespace fs = std::filesystem;
 [[nodiscard]] bool exists_no_follow(const fs::path& p) noexcept {
     std::error_code ec;
     const auto st = fs::symlink_status(p, ec);
-    return !ec && fs::exists(st);
+    return (!ec && fs::exists(st)) || tar::probe_link(p) == tar::LinkProbe::Link;
 }
 
+// A junction reports itself as a directory through symlink_status on MinGW, so a
+// link probe comes first: merging into a link would write outside the destination.
 [[nodiscard]] bool is_dir_no_follow(const fs::path& p) noexcept {
+    if (tar::probe_link(p) == tar::LinkProbe::Link) return false;
     std::error_code ec;
     const auto st = fs::symlink_status(p, ec);
     return !ec && fs::is_directory(st);
@@ -272,8 +276,23 @@ void build_layout(
 }  // namespace
 
 bool entry_matches_mask(std::string_view mask, std::string_view entry_name) {
-    std::string name(entry_name);
-    while (name.ends_with('/')) name.pop_back();
+    // Match against the path extraction produces (safe_join drops empty and "."
+    // components), so `l --include` selects the same entries that `x --include` writes.
+    std::string name;
+    {
+        std::size_t start = 0;
+        while (start <= entry_name.size()) {
+            const std::size_t end = entry_name.find_first_of("/\\", start);
+            const std::string_view part = entry_name.substr(
+                start, end == std::string_view::npos ? std::string_view::npos : end - start);
+            if (!part.empty() && part != ".") {
+                if (!name.empty()) name.push_back('/');
+                name.append(part);
+            }
+            if (end == std::string_view::npos) break;
+            start = end + 1;
+        }
+    }
     std::string m(mask);
     for (auto& c : m) if (c == '\\') c = '/';
     while (m.starts_with("./")) m.erase(0, 2);

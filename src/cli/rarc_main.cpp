@@ -14,6 +14,15 @@
 #include <string_view>
 #include <vector>
 
+#if defined(__MINGW32__)
+// The MinGW-w64 CRT can expand wildcards in argv against the current directory before
+// main() runs, so a quoted mask like "*.log" arrived as the names of local files. rarc's
+// masks name archive entries; argv must reach main() verbatim.
+extern "C" {
+int _dowildcard = 0;
+}
+#endif
+
 namespace {
 
 namespace fs = std::filesystem;
@@ -159,33 +168,31 @@ std::optional<std::string> apply_archive_type(fs::path& archive,
 
 int main(int argc, char** argv) {
     bool json_out = false;
-    std::vector<std::string> args;
-    for (int i = 1; i < argc; ++i) {
-        std::string a(argv[i]);
-        if (a == "--json") {
-            json_out = true;
-        } else {
-            args.push_back(std::move(a));
-        }
+    int first = 1;
+    while (first < argc && std::string_view(argv[first]) == "--json") {
+        json_out = true;
+        ++first;
     }
 
-    if (args.empty() || args[0] == "-h" || args[0] == "--help") {
+    if (first >= argc || std::string_view(argv[first]) == "-h" ||
+        std::string_view(argv[first]) == "--help") {
         print_usage();
         return kExitOk;
     }
-    if (args[0] == "-V" || args[0] == "--version") {
+    if (std::string_view(argv[first]) == "-V" || std::string_view(argv[first]) == "--version") {
         std::cout << "rarc " ARCHIVER_VERSION "\n";
         return kExitOk;
     }
 
-    const std::string cmd = args[0];
-    {
-        const std::vector<std::string> rest(args.begin() + 1, args.end());
-        auto normalized = archiver::cli::normalize_switches(rest);
-        if (normalized.error) return emit_usage_error(*normalized.error);
-        args.resize(1);
-        args.insert(args.end(), normalized.args.begin(), normalized.args.end());
-    }
+    const std::string cmd = argv[first];
+    const std::vector<std::string> rest(argv + first + 1, argv + argc);
+    // Arguments after the command word. `--json` counts only in option position, and
+    // every command reads args through cl.option() and cl.positional(), so the `--`
+    // terminator holds for all of them.
+    const archiver::cli::NormalizedArgs cl = archiver::cli::normalize_switches(rest);
+    if (cl.error) return emit_usage_error(*cl.error);
+    json_out = json_out || cl.json;
+    const std::vector<std::string>& args = cl.args;
     const auto progress = archiver::Progress::none();
 
     try {
@@ -193,16 +200,16 @@ int main(int argc, char** argv) {
             std::optional<fs::path> archive;
             std::optional<std::string> pw;
             archiver::ExtractOptions filter{};
-            for (std::size_t i = 1; i < args.size(); ++i) {
-                if ((args[i] == "-p" || args[i] == "--password") && i + 1 < args.size()) {
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                if (cl.option(i, "-p", "--password")) {
                     pw = args[++i];
-                } else if (args[i] == "--include" && i + 1 < args.size()) {
+                } else if (cl.option(i, "--include")) {
                     filter.include.push_back(args[++i]);
-                } else if (args[i] == "--exclude" && i + 1 < args.size()) {
+                } else if (cl.option(i, "--exclude")) {
                     filter.exclude.push_back(args[++i]);
-                } else if (!args[i].starts_with("-") && !archive) {
+                } else if (cl.positional(i) && !archive) {
                     archive = archiver::utf8_to_path(args[i]);
-                } else if (!args[i].starts_with("-")) {
+                } else if (cl.positional(i)) {
                     filter.include.push_back(args[i]);
                 } else {
                     return emit_usage_error("unexpected argument for 'l': " + args[i]);
@@ -255,10 +262,10 @@ int main(int argc, char** argv) {
         if (cmd == "t") {
             std::optional<fs::path> archive;
             std::optional<std::string> pw;
-            for (std::size_t i = 1; i < args.size(); ++i) {
-                if ((args[i] == "-p" || args[i] == "--password") && i + 1 < args.size()) {
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                if (cl.option(i, "-p", "--password")) {
                     pw = args[++i];
-                } else if (!args[i].starts_with("-") && !archive) {
+                } else if (cl.positional(i) && !archive) {
                     archive = archiver::utf8_to_path(args[i]);
                 } else {
                     return emit_usage_error("unexpected argument for 't': " + args[i]);
@@ -288,20 +295,20 @@ int main(int argc, char** argv) {
             archiver::ExtractOptions opts{};
             opts.flatten = (cmd == "e");
 
-            for (std::size_t i = 1; i < args.size(); ++i) {
-                if ((args[i] == "-o" || args[i] == "--out") && i + 1 < args.size()) {
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                if (cl.option(i, "-o", "--out")) {
                     out_dir = archiver::utf8_to_path(args[++i]);
-                } else if ((args[i] == "-p" || args[i] == "--password") && i + 1 < args.size()) {
+                } else if (cl.option(i, "-p", "--password")) {
                     pw = args[++i];
-                } else if (args[i] == "--overwrite" && i + 1 < args.size()) {
+                } else if (cl.option(i, "--overwrite")) {
                     const auto parsed = archiver::parse_overwrite(args[++i]);
                     if (!parsed) return emit_usage_error("invalid --overwrite mode");
                     ow = *parsed;
-                } else if (args[i] == "--include" && i + 1 < args.size()) {
+                } else if (cl.option(i, "--include")) {
                     opts.include.push_back(args[++i]);
-                } else if (args[i] == "--exclude" && i + 1 < args.size()) {
+                } else if (cl.option(i, "--exclude")) {
                     opts.exclude.push_back(args[++i]);
-                } else if (!args[i].starts_with("-")) {
+                } else if (cl.positional(i)) {
                     if (!archive) archive = archiver::utf8_to_path(args[i]);
                     else if (archiver::cli::has_wildcard(args[i])) opts.include.push_back(args[i]);
                     else selected.push_back(args[i]);
@@ -337,16 +344,16 @@ int main(int argc, char** argv) {
             std::optional<int> level;
             std::optional<std::string> pw;
             std::optional<archiver::Format> type;
-            for (std::size_t i = 1; i < args.size(); ++i) {
-                if ((args[i] == "-f" || args[i] == "--format") && i + 1 < args.size()) {
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                if (cl.option(i, "-f", "--format")) {
                     type = archiver::parse_writable_format(args[++i]);
-                    if (!type) return emit_usage_error("unknown archive type: " + args[i]);
-                } else if ((args[i] == "-l" || args[i] == "--level") && i + 1 < args.size()) {
+                    if (!type) return emit_usage_error("not a writable archive type: " + args[i]);
+                } else if (cl.option(i, "-l", "--level")) {
                     level = parse_int_arg(args[++i]);
                     if (!level) return emit_usage_error("invalid compression level");
-                } else if ((args[i] == "-p" || args[i] == "--password") && i + 1 < args.size()) {
+                } else if (cl.option(i, "-p", "--password")) {
                     pw = args[++i];
-                } else if (!args[i].starts_with("-")) {
+                } else if (cl.positional(i)) {
                     if (!output) output = archiver::utf8_to_path(args[i]);
                     else inputs.push_back(archiver::utf8_to_path(args[i]));
                 } else {
@@ -377,18 +384,18 @@ int main(int argc, char** argv) {
             std::optional<int> level;
             std::optional<std::string> pw;
             std::optional<archiver::Format> type;
-            for (std::size_t i = 1; i < args.size(); ++i) {
-                if (args[i] == "--prefix" && i + 1 < args.size()) {
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                if (cl.option(i, "--prefix")) {
                     prefix = args[++i];
-                } else if ((args[i] == "-f" || args[i] == "--format") && i + 1 < args.size()) {
+                } else if (cl.option(i, "-f", "--format")) {
                     type = archiver::parse_writable_format(args[++i]);
-                    if (!type) return emit_usage_error("unknown archive type: " + args[i]);
-                } else if ((args[i] == "-l" || args[i] == "--level") && i + 1 < args.size()) {
+                    if (!type) return emit_usage_error("not a writable archive type: " + args[i]);
+                } else if (cl.option(i, "-l", "--level")) {
                     level = parse_int_arg(args[++i]);
                     if (!level) return emit_usage_error("invalid level");
-                } else if ((args[i] == "-p" || args[i] == "--password") && i + 1 < args.size()) {
+                } else if (cl.option(i, "-p", "--password")) {
                     pw = args[++i];
-                } else if (!args[i].starts_with("-")) {
+                } else if (cl.positional(i)) {
                     if (!archive) archive = archiver::utf8_to_path(args[i]);
                     else inputs.push_back(archiver::utf8_to_path(args[i]));
                 } else {
@@ -427,10 +434,10 @@ int main(int argc, char** argv) {
             std::optional<fs::path> archive;
             std::vector<std::string> names;
             std::optional<std::string> pw;
-            for (std::size_t i = 1; i < args.size(); ++i) {
-                if ((args[i] == "-p" || args[i] == "--password") && i + 1 < args.size()) {
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                if (cl.option(i, "-p", "--password")) {
                     pw = args[++i];
-                } else if (!args[i].starts_with("-")) {
+                } else if (cl.positional(i)) {
                     if (!archive) archive = archiver::utf8_to_path(args[i]);
                     else names.push_back(args[i]);
                 } else {
@@ -449,9 +456,12 @@ int main(int argc, char** argv) {
         }
 
         if (cmd == "comment") {
-            if (args.size() < 3) return emit_usage_error("'comment' requires 'show' or 'set'");
-            if (args[1] == "show") {
-                const fs::path archive = archiver::utf8_to_path(args[2]);
+            if (args.size() < 2) return emit_usage_error("'comment' requires 'show' or 'set'");
+            if (args[0] == "show") {
+                if (args.size() != 2 || !cl.positional(1)) {
+                    return emit_usage_error("'comment show' requires exactly <archive>");
+                }
+                const fs::path archive = archiver::utf8_to_path(args[1]);
                 const auto c = archiver::read_comment(archive);
                 if (json_out) {
                     archiver::json::Value root = archiver::json::Value::object();
@@ -465,13 +475,13 @@ int main(int argc, char** argv) {
                 }
                 return kExitOk;
             }
-            if (args[1] == "set") {
+            if (args[0] == "set") {
                 std::optional<fs::path> archive;
                 std::optional<std::string> msg;
-                for (std::size_t i = 2; i < args.size(); ++i) {
-                    if ((args[i] == "-m" || args[i] == "--message") && i + 1 < args.size()) {
+                for (std::size_t i = 1; i < args.size(); ++i) {
+                    if (cl.option(i, "-m", "--message")) {
                         msg = args[++i];
-                    } else if (!args[i].starts_with("-") && !archive) {
+                    } else if (cl.positional(i) && !archive) {
                         archive = archiver::utf8_to_path(args[i]);
                     } else {
                         return emit_usage_error("unexpected argument for 'comment set': " + args[i]);
@@ -487,7 +497,7 @@ int main(int argc, char** argv) {
                 }
                 return kExitOk;
             }
-            return emit_usage_error("unknown comment subcommand: " + args[1]);
+            return emit_usage_error("unknown comment subcommand: " + args[0]);
         }
 
         if (cmd == "ce") {
@@ -496,18 +506,18 @@ int main(int argc, char** argv) {
             std::optional<fs::path> out_dir;
             std::optional<int> level;
             std::optional<std::string> pw;
-            for (std::size_t i = 1; i < args.size(); ++i) {
-                if ((args[i] == "-f" || args[i] == "--format") && i + 1 < args.size()) {
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                if (cl.option(i, "-f", "--format")) {
                     fmt = archiver::parse_writable_format(args[++i]);
-                    if (!fmt) return emit_usage_error("unknown format");
-                } else if ((args[i] == "-o" || args[i] == "--out") && i + 1 < args.size()) {
+                    if (!fmt) return emit_usage_error("not a writable archive format: " + args[i]);
+                } else if (cl.option(i, "-o", "--out")) {
                     out_dir = archiver::utf8_to_path(args[++i]);
-                } else if ((args[i] == "-l" || args[i] == "--level") && i + 1 < args.size()) {
+                } else if (cl.option(i, "-l", "--level")) {
                     level = parse_int_arg(args[++i]);
                     if (!level) return emit_usage_error("invalid level");
-                } else if ((args[i] == "-p" || args[i] == "--password") && i + 1 < args.size()) {
+                } else if (cl.option(i, "-p", "--password")) {
                     pw = args[++i];
-                } else if (!args[i].starts_with("-")) {
+                } else if (cl.positional(i)) {
                     inputs.push_back(archiver::utf8_to_path(args[i]));
                 } else {
                     return emit_usage_error("unknown option for 'ce': " + args[i]);
@@ -524,16 +534,16 @@ int main(int argc, char** argv) {
             std::optional<fs::path> out_dir;
             std::optional<std::string> pw;
             archiver::Overwrite ow = archiver::Overwrite::Replace;
-            for (std::size_t i = 1; i < args.size(); ++i) {
-                if ((args[i] == "-o" || args[i] == "--out") && i + 1 < args.size()) {
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                if (cl.option(i, "-o", "--out")) {
                     out_dir = archiver::utf8_to_path(args[++i]);
-                } else if ((args[i] == "-p" || args[i] == "--password") && i + 1 < args.size()) {
+                } else if (cl.option(i, "-p", "--password")) {
                     pw = args[++i];
-                } else if (args[i] == "--overwrite" && i + 1 < args.size()) {
+                } else if (cl.option(i, "--overwrite")) {
                     const auto parsed = archiver::parse_overwrite(args[++i]);
                     if (!parsed) return emit_usage_error("invalid --overwrite mode");
                     ow = *parsed;
-                } else if (!args[i].starts_with("-")) {
+                } else if (cl.positional(i)) {
                     archives.push_back(archiver::utf8_to_path(args[i]));
                 } else {
                     return emit_usage_error("unknown option for 'xe': " + args[i]);
@@ -552,10 +562,10 @@ int main(int argc, char** argv) {
             std::optional<std::string> from_name;
             std::optional<std::string> to_name;
             std::optional<std::string> pw;
-            for (std::size_t i = 1; i < args.size(); ++i) {
-                if ((args[i] == "-p" || args[i] == "--password") && i + 1 < args.size()) {
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                if (cl.option(i, "-p", "--password")) {
                     pw = args[++i];
-                } else if (!args[i].starts_with("-")) {
+                } else if (cl.positional(i)) {
                     if (!archive) archive = archiver::utf8_to_path(args[i]);
                     else if (!from_name) from_name = args[i];
                     else if (!to_name) to_name = args[i];
@@ -586,18 +596,18 @@ int main(int argc, char** argv) {
             std::optional<int> level;
             std::optional<std::string> pw;
             std::optional<std::string> src_pw;
-            for (std::size_t i = 1; i < args.size(); ++i) {
-                if ((args[i] == "-f" || args[i] == "--format") && i + 1 < args.size()) {
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                if (cl.option(i, "-f", "--format")) {
                     fmt = archiver::parse_writable_format(args[++i]);
-                    if (!fmt) return emit_usage_error("unknown format");
-                } else if ((args[i] == "-l" || args[i] == "--level") && i + 1 < args.size()) {
+                    if (!fmt) return emit_usage_error("not a writable archive format: " + args[i]);
+                } else if (cl.option(i, "-l", "--level")) {
                     level = parse_int_arg(args[++i]);
                     if (!level) return emit_usage_error("invalid level");
-                } else if ((args[i] == "-p" || args[i] == "--password") && i + 1 < args.size()) {
+                } else if (cl.option(i, "-p", "--password")) {
                     pw = args[++i];
-                } else if (args[i] == "--src-password" && i + 1 < args.size()) {
+                } else if (cl.option(i, "--src-password")) {
                     src_pw = args[++i];
-                } else if (!args[i].starts_with("-")) {
+                } else if (cl.positional(i)) {
                     if (!input) input = archiver::utf8_to_path(args[i]);
                     else if (!output) output = archiver::utf8_to_path(args[i]);
                     else return emit_usage_error("too many arguments for 'cv'");
@@ -632,12 +642,12 @@ int main(int argc, char** argv) {
             std::optional<fs::path> archive;
             std::optional<fs::path> out_file;
             std::optional<std::string> pw;
-            for (std::size_t i = 1; i < args.size(); ++i) {
-                if ((args[i] == "-o" || args[i] == "--out") && i + 1 < args.size()) {
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                if (cl.option(i, "-o", "--out")) {
                     out_file = archiver::utf8_to_path(args[++i]);
-                } else if ((args[i] == "-p" || args[i] == "--password") && i + 1 < args.size()) {
+                } else if (cl.option(i, "-p", "--password")) {
                     pw = args[++i];
-                } else if (!args[i].starts_with("-") && !archive) {
+                } else if (cl.positional(i) && !archive) {
                     archive = archiver::utf8_to_path(args[i]);
                 } else {
                     return emit_usage_error("unexpected argument for 'report': " + args[i]);
@@ -676,14 +686,14 @@ int main(int argc, char** argv) {
             std::optional<std::string> entry_name;
             std::optional<std::string> pw;
             std::size_t max_bytes = 64U * 1024U;
-            for (std::size_t i = 1; i < args.size(); ++i) {
-                if ((args[i] == "-p" || args[i] == "--password") && i + 1 < args.size()) {
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                if (cl.option(i, "-p", "--password")) {
                     pw = args[++i];
-                } else if (args[i] == "--max" && i + 1 < args.size()) {
+                } else if (cl.option(i, "--max")) {
                     const auto v = parse_int_arg(args[++i]);
                     if (!v || *v <= 0) return emit_usage_error("invalid --max bytes");
                     max_bytes = static_cast<std::size_t>(*v);
-                } else if (!args[i].starts_with("-")) {
+                } else if (cl.positional(i)) {
                     if (!archive) archive = archiver::utf8_to_path(args[i]);
                     else if (!entry_name) entry_name = args[i];
                     else return emit_usage_error("too many arguments for 'preview'");
@@ -715,10 +725,10 @@ int main(int argc, char** argv) {
         if (cmd == "info") {
             std::optional<fs::path> archive;
             std::optional<std::string> pw;
-            for (std::size_t i = 1; i < args.size(); ++i) {
-                if ((args[i] == "-p" || args[i] == "--password") && i + 1 < args.size()) {
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                if (cl.option(i, "-p", "--password")) {
                     pw = args[++i];
-                } else if (!args[i].starts_with("-") && !archive) {
+                } else if (cl.positional(i) && !archive) {
                     archive = archiver::utf8_to_path(args[i]);
                 } else {
                     return emit_usage_error("unexpected argument for 'info': " + args[i]);
@@ -768,12 +778,12 @@ int main(int argc, char** argv) {
         if (cmd == "h") {
             std::vector<fs::path> inputs;
             auto algo = archiver::hash::Algorithm::Crc32;
-            for (std::size_t i = 1; i < args.size(); ++i) {
-                if (args[i] == "--algo" && i + 1 < args.size()) {
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                if (cl.option(i, "--algo")) {
                     const auto parsed = archiver::hash::parse_algorithm(args[++i]);
                     if (!parsed) return emit_usage_error("unknown hash method: " + args[i]);
                     algo = *parsed;
-                } else if (!args[i].starts_with("-")) {
+                } else if (cl.positional(i)) {
                     inputs.push_back(archiver::utf8_to_path(args[i]));
                 } else {
                     return emit_usage_error("unknown option for 'h': " + args[i]);
