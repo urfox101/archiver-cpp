@@ -8,6 +8,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(ARCHIVER_BUILD_TESTS "Build GoogleTest unit and integration tests" ON)
 option(ARCHIVER_ENABLE_SANITIZERS "Enable ASan + UBSan on Linux/macOS" OFF)
+option(ARCHIVER_BUILD_BENCHMARKS "Build the ZIP and GUI model benchmark" OFF)
 
 # ---------------------------------------------------------------------------
 # Third-party static compression libraries (zero external DLL dependencies)
@@ -171,6 +172,12 @@ if(WIN32)
     )
 endif()
 
+if(ARCHIVER_BUILD_BENCHMARKS)
+    add_executable(archiver_benchmark tests/benchmarks/archive_benchmark.cpp src/gui/gui_model.cpp)
+    target_include_directories(archiver_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/gui)
+    target_link_libraries(archiver_benchmark PRIVATE archiver_core archiver_warnings)
+endif()
+
 # ---------------------------------------------------------------------------
 # Tests (GoogleTest + CTest)
 # ---------------------------------------------------------------------------
@@ -185,6 +192,8 @@ if(ARCHIVER_BUILD_TESTS)
         tests/unit/test_icon_pack.cpp
         tests/unit/test_utils.cpp
         tests/unit/test_compat.cpp
+        tests/unit/test_properties.cpp
+        tests/unit/test_invariants.cpp
         src/gui/app_args.cpp
         src/gui/gui_model.cpp
         src/gui/icon_pack.cpp
@@ -208,6 +217,8 @@ if(ARCHIVER_BUILD_TESTS)
     )
     target_compile_features(archiver_cli_tests PRIVATE cxx_std_20)
     target_compile_definitions(archiver_cli_tests PRIVATE
+        ARCHIVER_VERSION="${PROJECT_VERSION}"
+        ARCHIVER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
         RARC_BIN_PATH="$<TARGET_FILE:rarc>"
         ARCHIVER_BIN_PATH="$<TARGET_FILE:archiver>"
     )

@@ -4,13 +4,29 @@
 #include <array>
 #include <charconv>
 #include <cstring>
+#include <limits>
+#include <system_error>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace archiver::tar {
 
 namespace {
 
 constexpr std::size_t kBlockSize = 512;
+// Largest value an 11-digit ustar octal field (size, mtime) can hold: 8^11 - 1.
+constexpr std::uint64_t kMaxUstarOctal11 = 077777777777ULL;
 
+// Writes `value` as width-1 octal digits plus NUL. Callers pass only values below
+// 8^(width-1); every call site clamps or masks first (size, mtime, mode, checksum).
 void write_octal(char* dst, std::size_t width, std::uint64_t value) noexcept {
     std::memset(dst, '0', width - 1);
     dst[width - 1] = '\0';
@@ -22,10 +38,13 @@ void write_octal(char* dst, std::size_t width, std::uint64_t value) noexcept {
     }
 }
 
-[[nodiscard]] std::uint64_t parse_octal(const char* src, std::size_t width) noexcept {
+// Parses an octal or GNU base-256 numeric field. Returns nullopt when a base-256
+// value does not fit in 64 bits, instead of silently keeping its low 64 bits.
+[[nodiscard]] std::optional<std::uint64_t> parse_octal(const char* src, std::size_t width) noexcept {
     if (width > 0 && (static_cast<unsigned char>(src[0]) & 0x80U) != 0U) {
         std::uint64_t val = static_cast<unsigned char>(src[0]) & 0x7FU;
         for (std::size_t i = 1; i < width; ++i) {
+            if (val > (std::numeric_limits<std::uint64_t>::max() >> 8U)) return std::nullopt;
             val = (val << 8U) | static_cast<unsigned char>(src[i]);
         }
         return val;
@@ -54,7 +73,9 @@ void write_octal(char* dst, std::size_t width, std::uint64_t value) noexcept {
 }
 
 [[nodiscard]] bool verify_checksum(const std::array<char, kBlockSize>& blk) noexcept {
-    const std::uint64_t stored = parse_octal(blk.data() + 148, 8);
+    const std::optional<std::uint64_t> parsed = parse_octal(blk.data() + 148, 8);
+    if (!parsed.has_value()) return false;
+    const std::uint64_t stored = *parsed;
     std::uint64_t unsigned_sum = 0;
     std::int64_t signed_sum = 0;
     for (std::size_t i = 0; i < kBlockSize; ++i) {
@@ -93,26 +114,32 @@ void parse_pax_records(
     std::optional<std::string>& out_path,
     std::optional<std::uint64_t>& out_size,
     std::optional<std::int64_t>& out_mtime) {
+    // Record framing: "<len> <key>=<value>\n", where <len> counts the whole record.
+    // Every accepted record satisfies prefix < len <= size - pos, so pos strictly
+    // increases and never passes size: the loop terminates without wrapping.
     std::size_t pos = 0;
     while (pos < payload.size()) {
         const std::size_t sp = payload.find(' ', pos);
         if (sp == std::string_view::npos) break;
         std::size_t rec_len = 0;
         const auto [ptr, ec] = std::from_chars(payload.data() + pos, payload.data() + sp, rec_len);
-        if (ec != std::errc{} || rec_len == 0 || pos + rec_len > payload.size()) break;
+        const std::size_t prefix = sp + 1 - pos;  // length digits plus the space; sp >= pos
+        if (ec != std::errc{} || ptr != payload.data() + sp || rec_len <= prefix ||
+            rec_len > payload.size() - pos || payload[pos + rec_len - 1] != '\n') {
+            break;
+        }
 
-        const std::string_view rec = payload.substr(sp + 1, rec_len - (sp + 1 - pos));
+        const std::string_view rec = payload.substr(sp + 1, rec_len - prefix - 1);
         const std::size_t eq = rec.find('=');
         if (eq != std::string_view::npos) {
             const std::string_view key = rec.substr(0, eq);
-            std::string_view val = rec.substr(eq + 1);
-            if (!val.empty() && val.back() == '\n') val.remove_suffix(1);
+            const std::string_view val = rec.substr(eq + 1);
             if (key == "path") {
                 out_path = std::string(val);
             } else if (key == "size") {
                 std::uint64_t sz = 0;
                 const auto [p2, ec2] = std::from_chars(val.data(), val.data() + val.size(), sz);
-                if (ec2 == std::errc{}) out_size = sz;
+                if (ec2 == std::errc{} && p2 == val.data() + val.size()) out_size = sz;
             } else if (key == "mtime") {
                 const std::size_t dot = val.find('.');
                 const std::string_view secs_sv =
@@ -137,6 +164,26 @@ void write_zero_padding(std::ostream& out, std::uint64_t size) {
 
 }  // namespace
 
+LinkProbe probe_link(const std::filesystem::path& p) noexcept {
+#if defined(_WIN32)
+    const DWORD attrs = ::GetFileAttributesW(p.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return LinkProbe::Missing;
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0U) return LinkProbe::Plain;
+    // Symlinks, junctions and other name surrogates redirect the path; cloud-file
+    // placeholders and dedup reparse points do not.
+    WIN32_FIND_DATAW fd{};
+    const HANDLE h = ::FindFirstFileW(p.c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return LinkProbe::Link;
+    ::FindClose(h);
+    return IsReparseTagNameSurrogate(fd.dwReserved0) ? LinkProbe::Link : LinkProbe::Plain;
+#else
+    std::error_code ec;
+    const auto st = std::filesystem::symlink_status(p, ec);
+    if (ec || !std::filesystem::exists(st)) return LinkProbe::Missing;
+    return std::filesystem::is_symlink(st) ? LinkProbe::Link : LinkProbe::Plain;
+#endif
+}
+
 std::optional<std::filesystem::path> safe_join(
     const std::filesystem::path& dest_dir,
     std::string_view raw_entry_name) {
@@ -156,6 +203,7 @@ std::optional<std::filesystem::path> safe_join(
     std::filesystem::path out = dest_dir;
     std::size_t start = 0;
     bool has_component = false;
+    bool probing = true;  // a missing prefix has no existing descendants to probe
     while (start <= normalized.size()) {
         const std::size_t slash = normalized.find('/', start);
         const std::string_view comp =
@@ -168,6 +216,12 @@ std::optional<std::filesystem::path> safe_join(
             if (comp.find(':') != std::string_view::npos) return std::nullopt;
             out /= utf8_to_path(comp);
             has_component = true;
+            if (probing) {
+                // An existing link below dest_dir would redirect the write elsewhere.
+                const LinkProbe probe = probe_link(out);
+                if (probe == LinkProbe::Link) return std::nullopt;
+                probing = probe == LinkProbe::Plain;
+            }
         }
         if (slash == std::string_view::npos) break;
         start = slash + 1;
@@ -190,8 +244,11 @@ void TarWriter::write_ustar_block(
     write_octal(hdr.data() + 100, 8, mode & 07777U);
     write_octal(hdr.data() + 108, 8, 0);
     write_octal(hdr.data() + 116, 8, 0);
-    write_octal(hdr.data() + 124, 12, (size <= 077777777777ULL) ? size : 0ULL);
-    write_octal(hdr.data() + 136, 12, mtime >= 0 ? static_cast<std::uint64_t>(mtime) : 0ULL);
+    write_octal(hdr.data() + 124, 12, (size <= kMaxUstarOctal11) ? size : 0ULL);
+    // Out-of-range values go to the PAX record (write_pax_header); never truncate digits.
+    const bool mtime_fits =
+        mtime >= 0 && static_cast<std::uint64_t>(mtime) <= kMaxUstarOctal11;
+    write_octal(hdr.data() + 136, 12, mtime_fits ? static_cast<std::uint64_t>(mtime) : 0ULL);
     std::memset(hdr.data() + 148, ' ', 8);
     hdr[156] = typeflag;
     std::memcpy(hdr.data() + 257, "ustar", 6);
@@ -208,7 +265,8 @@ void TarWriter::write_ustar_block(
 }
 
 void TarWriter::write_pax_header(std::string_view name, std::uint64_t size, std::int64_t mtime) {
-    bool need_pax = (name.size() > 99) || (size > 077777777777ULL);
+    bool need_pax = (name.size() > 99) || (size > kMaxUstarOctal11) ||
+                    (mtime > 0 && static_cast<std::uint64_t>(mtime) > kMaxUstarOctal11);
     if (!need_pax) {
         for (unsigned char c : name) {
             if (c >= 0x80U) {
@@ -221,7 +279,7 @@ void TarWriter::write_pax_header(std::string_view name, std::uint64_t size, std:
 
     std::string pax;
     pax += make_pax_record("path", name);
-    if (size > 077777777777ULL) pax += make_pax_record("size", std::to_string(size));
+    if (size > kMaxUstarOctal11) pax += make_pax_record("size", std::to_string(size));
     if (mtime > 0) pax += make_pax_record("mtime", std::to_string(mtime));
 
     write_ustar_block("PaxHeaders/entry", 'x', pax.size(), mtime, 0644);
@@ -304,8 +362,13 @@ void read_tar_stream(std::istream& in, const TarEntryCallback& on_entry, const P
         if (!verify_checksum(hdr)) throw ArchiverError::format("invalid TAR header checksum");
 
         const char typeflag = hdr[156];
-        const std::uint64_t raw_size = parse_octal(hdr.data() + 124, 12);
-        const std::uint64_t entry_size = pax_size.value_or(raw_size);
+        const std::optional<std::uint64_t> raw_size = parse_octal(hdr.data() + 124, 12);
+        if (!raw_size.has_value()) throw ArchiverError::format("TAR size field out of range");
+        // A PAX size describes the next file entry; extended and GNU long-name headers
+        // always use their own ustar size field.
+        const bool metadata = typeflag == 'x' || typeflag == 'g' || typeflag == 'L' ||
+                              typeflag == 'K';
+        const std::uint64_t entry_size = metadata ? *raw_size : pax_size.value_or(*raw_size);
         const std::uint64_t pad = (kBlockSize - (entry_size % kBlockSize)) % kBlockSize;
 
         auto skip_bytes = [&](std::uint64_t n) {
@@ -333,6 +396,12 @@ void read_tar_stream(std::istream& in, const TarEntryCallback& on_entry, const P
             }
             skip_bytes(pad);
             if (typeflag == 'x') parse_pax_records(pax_data, pax_path, pax_size, pax_mtime);
+            continue;
+        }
+
+        if (typeflag == 'K') {  // GNU long link name: links are not materialized
+            skip_bytes(entry_size);
+            skip_bytes(pad);
             continue;
         }
 
@@ -367,8 +436,13 @@ void read_tar_stream(std::istream& in, const TarEntryCallback& on_entry, const P
         TarHeader th{};
         th.name = std::move(name);
         th.size = entry_size;
-        th.mtime = pax_mtime.value_or(static_cast<std::int64_t>(parse_octal(hdr.data() + 136, 12)));
-        th.mode = static_cast<std::uint32_t>(parse_octal(hdr.data() + 100, 8));
+        const std::uint64_t raw_mtime = parse_octal(hdr.data() + 136, 12).value_or(0);
+        th.mtime = pax_mtime.value_or(
+            raw_mtime <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
+                ? static_cast<std::int64_t>(raw_mtime)
+                : 0);
+        // Only the permission bits survive TarWriter (mode & 07777), so narrowing is benign.
+        th.mode = static_cast<std::uint32_t>(parse_octal(hdr.data() + 100, 8).value_or(0644));
         th.is_dir = (typeflag == '5') || (!th.name.empty() && th.name.back() == '/');
 
         pax_path.reset();
@@ -395,7 +469,11 @@ void read_tar_stream(std::istream& in, const TarEntryCallback& on_entry, const P
         };
 
         const bool keep_going = on_entry(th, read_data);
-        if (!consumed) skip_bytes(entry_size + pad);
+        if (!consumed) {
+            // Two calls: entry_size + pad can exceed UINT64_MAX (entry_size = 2^64 - 1).
+            skip_bytes(entry_size);
+            skip_bytes(pad);
+        }
         if (!keep_going) break;
     }
 }

@@ -5,10 +5,12 @@
 #include "gui_model.hpp"
 #include "icon_pack.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <set>
 #include <string>
 #include <vector>
@@ -96,6 +98,54 @@ TEST(GuiModelTest, BuildArchiveTreeCreatesAndSortsImplicitAndExplicitFolders) {
     ASSERT_EQ(tree.children[0].children.size(), 1U);
     EXPECT_EQ(tree.children[0].children[0].name, "guide");
     EXPECT_EQ(tree.children[0].children[0].rel_path, "docs/guide");
+}
+
+TEST(GuiModelTest, BuildArchiveTreePreservesExactPrefixesAndOrder) {
+    std::vector<Entry> entries = {Entry{"readme.txt"}, Entry{"/"}, Entry{".."}};
+    std::set<std::string> expected;
+    for (const std::string group : {"data", "Data", "DATA", "images"}) {
+        expected.insert(group);
+        for (int i = 0; i < 12; ++i) {
+            const std::string child = "item" + std::to_string(i);
+            const std::string path = group + "/" + child;
+            entries.push_back(Entry{"./" + group + "\\./" + child + "/payload.txt"});
+            entries.push_back(Entry{.name = path + "/", .is_dir = true});
+            entries.push_back(Entry{"/" + path + "//nested/content.txt"});
+            expected.insert(path);
+            expected.insert(path + "/nested");
+        }
+    }
+
+    const auto sort_key = [](std::string name) {
+        std::string folded = name;
+        for (auto& ch : folded) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        return std::pair{std::move(folded), std::move(name)};
+    };
+    std::mt19937 random(1729);
+    for (int trial = 0; trial < 12; ++trial) {
+        std::shuffle(entries.begin(), entries.end(), random);
+        const auto tree = archiver::gui::build_archive_tree("generated.zip", entries);
+        EXPECT_EQ(tree.name, "generated.zip");
+        EXPECT_TRUE(tree.rel_path.empty());
+        std::set<std::string> paths;
+        std::vector<const ArchiveTreeNode*> pending{&tree};
+        while (!pending.empty()) {
+            const auto* parent = pending.back();
+            pending.pop_back();
+            EXPECT_TRUE(std::ranges::is_sorted(parent->children, {}, [&](const auto& child) {
+                return sort_key(child.name);
+            }));
+            for (const auto& child : parent->children) {
+                const auto prefix = parent->rel_path.empty() ? "" : parent->rel_path + "/";
+                EXPECT_EQ(child.rel_path, prefix + child.name);
+                EXPECT_TRUE(paths.insert(child.rel_path).second);
+                pending.push_back(&child);
+            }
+        }
+        EXPECT_EQ(paths, expected);
+    }
 }
 
 TEST(GuiModelTest, ListArchiveFolderHierarchyFlatFilterAndAllSortColumns) {

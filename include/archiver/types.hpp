@@ -155,8 +155,27 @@ struct LevelRange {
     return "Unknown";
 }
 
+// True exactly when create() has a built-in encoder for the format: ZIP, plain TAR,
+// the gzip/bzip2/zstd single-file streams and their TAR wrappers. 7z, XZ and RAR are
+// read-side formats only in this build.
 [[nodiscard]] constexpr bool can_create(Format fmt) noexcept {
-    return fmt != Format::Rar;
+    switch (fmt) {
+        case Format::Zip:
+        case Format::Tar:
+        case Format::TarGz:
+        case Format::TarBz2:
+        case Format::TarZst:
+        case Format::Gz:
+        case Format::Bz2:
+        case Format::Zst:
+            return true;
+        case Format::SevenZ:
+        case Format::TarXz:
+        case Format::Xz:
+        case Format::Rar:
+            return false;
+    }
+    return false;
 }
 
 [[nodiscard]] constexpr bool supports_password(Format fmt) noexcept {
@@ -187,10 +206,28 @@ inline constexpr std::array<std::string_view, 19> kArchiveExtensions = {
     "tar",    "zip", "jar",     "7z",   "rar", "gz",     "bz2", "xz",      "zst", "zstd",
 };
 
+// Output format names accepted on the command line (`-t`, `-f`, `--compress-to`). A
+// name here is not a promise: create() and convert() still require can_create(), and
+// every creatable format is listed (checked below).
 inline constexpr std::array<Format, 11> kWritableFormats = {
     Format::Zip,    Format::SevenZ, Format::Tar, Format::TarGz, Format::TarBz2, Format::TarXz,
     Format::TarZst, Format::Gz,     Format::Bz2, Format::Xz,    Format::Zst,
 };
+
+[[nodiscard]] constexpr bool every_creatable_format_is_writable() noexcept {
+    constexpr std::array<Format, 12> kAll = {
+        Format::Zip, Format::SevenZ, Format::Tar, Format::TarGz, Format::TarBz2, Format::TarXz,
+        Format::TarZst, Format::Gz, Format::Bz2, Format::Xz, Format::Zst, Format::Rar,
+    };
+    for (const Format fmt : kAll) {
+        bool listed = false;
+        for (const Format w : kWritableFormats) listed = listed || w == fmt;
+        if (can_create(fmt) && !listed) return false;
+    }
+    return true;
+}
+static_assert(every_creatable_format_is_writable(),
+              "every format can_create() accepts must be nameable as an output format");
 
 [[nodiscard]] inline std::string ascii_lower(std::string_view input) {
     std::string out;
@@ -267,7 +304,8 @@ inline constexpr std::array<ExtMapping, 20> kExtMappings = {{
     if (lower == "tgz") return Format::TarGz;
     if (lower == "tbz2" || lower == "tbz") return Format::TarBz2;
     if (lower == "txz") return Format::TarXz;
-    if (lower == "tzst") return Format::TarZst;
+    if (lower == "tzst" || lower == "tar.zstd") return Format::TarZst;
+    if (lower == "zstd") return Format::Zst;
     for (Format fmt : detail::kWritableFormats) {
         if (extension(fmt) == lower) {
             return fmt;
@@ -290,15 +328,24 @@ inline constexpr std::array<ExtMapping, 20> kExtMappings = {{
     return filename;
 }
 
+// Canonical archive name: '/' separators, no leading run of "./" or "/" tokens,
+// no trailing '/'. Idempotent: norm_entry_name(norm_entry_name(x)) == norm_entry_name(x).
+// The leading tokens are removed in one loop because removing a "/" can expose a
+// "./" ("/./a") and removing a "./" can expose a "/" ("./ /a" aside, ".//a").
 [[nodiscard]] inline std::string norm_entry_name(std::string_view name) {
     std::string out(name);
     std::replace(out.begin(), out.end(), '\\', '/');
-    while (out.starts_with("./")) {
-        out.erase(0, 2);
+    std::size_t lead = 0;
+    for (;;) {
+        if (out.compare(lead, 2, "./") == 0) {
+            lead += 2;
+        } else if (lead < out.size() && out[lead] == '/') {
+            lead += 1;
+        } else {
+            break;
+        }
     }
-    while (!out.empty() && out.front() == '/') {
-        out.erase(0, 1);
-    }
+    out.erase(0, lead);
     while (!out.empty() && out.back() == '/') {
         out.pop_back();
     }

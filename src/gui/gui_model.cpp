@@ -7,6 +7,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <unordered_map>
 
 namespace archiver::gui {
@@ -111,16 +112,13 @@ namespace fs = std::filesystem;
     return false;
 }
 
-void sort_tree_recursive(ArchiveTreeNode& node) {
+void sort_tree_children(ArchiveTreeNode& node) {
     std::sort(node.children.begin(), node.children.end(),
               [](const ArchiveTreeNode& a, const ArchiveTreeNode& b) {
                   const int ci = compare_ascii_ci(a.name, b.name);
                   if (ci != 0) return ci < 0;
                   return a.name < b.name;
               });
-    for (auto& child : node.children) {
-        sort_tree_recursive(child);
-    }
 }
 
 [[nodiscard]] int compare_rows_by_column(
@@ -166,18 +164,33 @@ void sort_tree_recursive(ArchiveTreeNode& node) {
 }
 
 void sort_display_rows(std::vector<DisplayRow>& rows, SortColumn sort_col, bool ascending) {
-    std::sort(rows.begin(), rows.end(), [&](const DisplayRow& a, const DisplayRow& b) {
+    // Sorting indices makes std::sort perform exactly the comparisons and moves it would
+    // on the rows themselves, so the order (ties included) is unchanged, but each move is
+    // one integer instead of a row with five strings.
+    // ASCII-lowercased names, made once: comparing them bytewise gives the same sign as
+    // compare_ascii_ci, which used to fold case again on every comparison.
+    std::vector<std::string> folded(rows.size());
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        folded[i] = rows[i].display_name;
+        for (char& c : folded[i]) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    const auto sign = [](int v) noexcept { return (v > 0) - (v < 0); };
+    const auto less = [&](std::size_t ia, std::size_t ib) {
+        const DisplayRow& a = rows[ia];
+        const DisplayRow& b = rows[ib];
         if (a.is_parent_link != b.is_parent_link) {
             return a.is_parent_link;
         }
         if (a.is_dir != b.is_dir) {
             return a.is_dir;
         }
-        const int cmp = compare_rows_by_column(a, b, sort_col);
+        const int name_ci = sign(folded[ia].compare(folded[ib]));
+        const int cmp = (sort_col == SortColumn::Name) ? name_ci : compare_rows_by_column(a, b, sort_col);
         if (cmp != 0) {
             return ascending ? (cmp < 0) : (cmp > 0);
         }
-        const int name_ci = compare_ascii_ci(a.display_name, b.display_name);
         if (name_ci != 0) {
             return (sort_col == SortColumn::Name && !ascending) ? (name_ci > 0) : (name_ci < 0);
         }
@@ -187,7 +200,70 @@ void sort_display_rows(std::vector<DisplayRow>& rows, SortColumn sort_col, bool 
                        : (a.display_name < b.display_name);
         }
         return a.full_path < b.full_path;
-    });
+    };
+    std::vector<std::size_t> order(rows.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(),
+              [&](std::size_t a, std::size_t b) { return less(a, b); });
+    std::vector<DisplayRow> sorted;
+    sorted.reserve(rows.size());
+    for (const std::size_t i : order) sorted.push_back(std::move(rows[i]));
+    rows = std::move(sorted);
+}
+
+// What a file name's extension says about it, worked out once per row.
+struct FileKind {
+    std::optional<Format> archive{};
+    bool jar{false};
+    bool image{false};
+    bool text{false};
+};
+
+[[nodiscard]] FileKind classify_name(std::string_view name) noexcept {
+    const std::string_view base = basename_sv(name);
+    FileKind k{};
+    k.archive = detect_archive_ext_sv(base);
+    if (k.archive) k.jar = has_ext_ci(base, ".jar");
+    k.image = is_image_ext(base);
+    if (!k.image) k.text = is_text_ext(base);
+    return k;
+}
+
+[[nodiscard]] IconId icon_for(const FileKind& k) noexcept {
+    if (k.archive) return IconId::Archive;
+    if (k.image) return IconId::FileImage;
+    if (k.text) return IconId::FileText;
+    return IconId::FileGeneric;
+}
+
+[[nodiscard]] std::string type_label_for(const FileKind& k) {
+    if (k.archive) {
+        if (k.jar) return "JAR 封存檔";
+        switch (*k.archive) {
+            case Format::Zip:    return "ZIP 壓縮檔";
+            case Format::SevenZ: return "7z 壓縮檔";
+            case Format::Rar:    return "RAR 壓縮檔";
+            case Format::Tar:    return "TAR 封存檔";
+            case Format::TarGz:  return "TAR.GZ 壓縮檔";
+            case Format::TarBz2: return "TAR.BZ2 壓縮檔";
+            case Format::TarXz:  return "TAR.XZ 壓縮檔";
+            case Format::TarZst: return "TAR.ZST 壓縮檔";
+            case Format::Gz:     return "GZ 壓縮檔";
+            case Format::Bz2:    return "BZ2 壓縮檔";
+            case Format::Xz:     return "XZ 壓縮檔";
+            case Format::Zst:    return "ZST 壓縮檔";
+        }
+    }
+    if (k.image) return "圖片檔案";
+    if (k.text) return "文字檔案";
+    return "檔案";
+}
+
+void set_file_kind(DisplayRow& row, std::string_view name) {
+    const FileKind k = classify_name(name);
+    row.is_archive = k.archive.has_value();
+    row.type_label = type_label_for(k);
+    row.icon = icon_for(k);
 }
 
 [[nodiscard]] DisplayRow make_parent_row(std::string target_path) {
@@ -214,56 +290,70 @@ std::string parent_archive_dir(std::string_view rel_dir) {
 ArchiveTreeNode build_archive_tree(
     std::string_view root_label,
     std::span<const archiver::Entry> entries) {
-    ArchiveTreeNode root{};
-    root.name = std::string(root_label);
-    root.rel_path = "";
-
-    for (const auto& entry : entries) {
-        const std::string norm = norm_entry_name(entry.name);
-        if (norm.empty() || norm == "." || norm == "..") continue;
-
-        std::vector<std::string_view> parts;
-        std::size_t start = 0;
-        while (start < norm.size()) {
-            const std::size_t slash = norm.find('/', start);
-            const std::string_view seg = (slash == std::string::npos)
-                                             ? std::string_view(norm).substr(start)
-                                             : std::string_view(norm).substr(start, slash - start);
-            if (!seg.empty() && seg != ".") {
-                parts.push_back(seg);
-            }
-            if (slash == std::string::npos) break;
-            start = slash + 1;
+    struct PendingFolder {
+        std::size_t parent;
+        ArchiveTreeNode node;
+    };
+    struct FolderKey {
+        std::size_t parent;
+        std::string_view name;
+        bool operator==(const FolderKey&) const = default;
+    };
+    struct FolderKeyHash {
+        std::size_t operator()(const FolderKey& key) const noexcept {
+            return std::hash<std::string_view>{}(key.name) ^ key.parent;
         }
-        if (parts.empty()) continue;
+    };
+    // Appending to a deque keeps the folder names backing the index stable.
+    std::deque<PendingFolder> folders;
+    folders.push_back({0, {std::string(root_label), {}, {}}});
+    {
+        std::unordered_map<FolderKey, std::size_t, FolderKeyHash> index;
+        std::vector<std::string_view> parts;
+        for (const auto& entry : entries) {
+            const std::string norm = norm_entry_name(entry.name);
+            if (norm.empty() || norm == "." || norm == "..") continue;
 
-        const std::size_t folder_depth = entry.is_dir ? parts.size() : (parts.size() - 1);
-        ArchiveTreeNode* cur = &root;
-        std::string accum;
-        for (std::size_t i = 0; i < folder_depth; ++i) {
-            if (!accum.empty()) accum.push_back('/');
-            accum.append(parts[i]);
-
-            ArchiveTreeNode* next = nullptr;
-            for (auto& child : cur->children) {
-                if (child.name == parts[i]) {
-                    next = &child;
-                    break;
+            parts.clear();
+            std::size_t start = 0;
+            while (start < norm.size()) {
+                const std::size_t end = std::min(norm.find('/', start), norm.size());
+                const auto part = std::string_view(norm).substr(start, end - start);
+                if (!part.empty() && part != ".") {
+                    parts.push_back(part);
                 }
+                if (end == norm.size()) break;
+                start = end + 1;
             }
-            if (!next) {
-                ArchiveTreeNode created{};
-                created.name = std::string(parts[i]);
-                created.rel_path = accum;
-                cur->children.push_back(std::move(created));
-                next = &cur->children.back();
+            if (parts.empty()) continue;
+
+            const std::size_t folder_depth = entry.is_dir ? parts.size() : (parts.size() - 1);
+            std::size_t parent = 0;
+            for (const auto name : std::span{parts}.first(folder_depth)) {
+                if (const auto child = index.find({parent, name}); child != index.end()) {
+                    parent = child->second;
+                    continue;
+                }
+                std::string path = folders[parent].node.rel_path;
+                if (!path.empty()) path.push_back('/');
+                path.append(name);
+                const std::size_t child_index = folders.size();
+                folders.push_back({parent, {std::string(name), std::move(path), {}}});
+                index.emplace(FolderKey{parent, folders.back().node.name}, child_index);
+                parent = child_index;
             }
-            cur = next;
         }
     }
 
-    sort_tree_recursive(root);
-    return root;
+    // A parent always precedes its descendants, so reverse order assembles each
+    // completed subtree before moving its parent into the next level.
+    for (std::size_t i = folders.size() - 1; i > 0; --i) {
+        auto& folder = folders[i];
+        sort_tree_children(folder.node);
+        folders[folder.parent].node.children.push_back(std::move(folder.node));
+    }
+    sort_tree_children(folders.front().node);
+    return std::move(folders.front().node);
 }
 
 std::vector<DisplayRow> list_archive_folder(
@@ -296,17 +386,15 @@ std::vector<DisplayRow> list_archive_folder(
 
             DisplayRow row{};
             row.is_dir = false;
-            row.is_archive = detect_archive_ext_sv(display).has_value();
+            set_file_kind(row, display);
             row.encrypted = e.encrypted;
             row.display_name = display;
             row.full_path = norm;
             row.size = e.size;
             row.packed = e.compressed;
-            row.type_label = classify_file_type_label(display, false);
             row.modified = e.modified.value_or("");
             row.ratio_percent = compute_entry_ratio(e.size, e.compressed);
             row.crc32 = e.crc32;
-            row.icon = classify_file_icon(display, false);
             rows.push_back(std::move(row));
         }
         sort_display_rows(rows, sort_col, ascending);
@@ -367,17 +455,15 @@ std::vector<DisplayRow> list_archive_folder(
         } else {
             DisplayRow row{};
             row.is_dir = false;
-            row.is_archive = detect_archive_ext_sv(rel).has_value();
+            set_file_kind(row, rel);
             row.encrypted = e.encrypted;
             row.display_name = std::string(rel);
             row.full_path = norm;
             row.size = e.size;
             row.packed = e.compressed;
-            row.type_label = classify_file_type_label(rel, false);
             row.modified = e.modified.value_or("");
             row.ratio_percent = compute_entry_ratio(e.size, e.compressed);
             row.crc32 = e.crc32;
-            row.icon = classify_file_icon(rel, false);
             rows.push_back(std::move(row));
         }
     }
@@ -507,36 +593,12 @@ std::string format_ratio_percent(
 
 IconId classify_file_icon(std::string_view name, bool is_dir) noexcept {
     if (is_dir) return IconId::FolderClosed;
-    const std::string_view base = basename_sv(name);
-    if (detect_archive_ext_sv(base).has_value()) return IconId::Archive;
-    if (is_image_ext(base)) return IconId::FileImage;
-    if (is_text_ext(base)) return IconId::FileText;
-    return IconId::FileGeneric;
+    return icon_for(classify_name(name));
 }
 
 std::string classify_file_type_label(std::string_view name, bool is_dir) {
     if (is_dir) return "檔案資料夾";
-    const std::string_view base = basename_sv(name);
-    if (const auto fmt = detect_archive_ext_sv(base)) {
-        if (has_ext_ci(base, ".jar")) return "JAR 封存檔";
-        switch (*fmt) {
-            case Format::Zip:    return "ZIP 壓縮檔";
-            case Format::SevenZ: return "7z 壓縮檔";
-            case Format::Rar:    return "RAR 壓縮檔";
-            case Format::Tar:    return "TAR 封存檔";
-            case Format::TarGz:  return "TAR.GZ 壓縮檔";
-            case Format::TarBz2: return "TAR.BZ2 壓縮檔";
-            case Format::TarXz:  return "TAR.XZ 壓縮檔";
-            case Format::TarZst: return "TAR.ZST 壓縮檔";
-            case Format::Gz:     return "GZ 壓縮檔";
-            case Format::Bz2:    return "BZ2 壓縮檔";
-            case Format::Xz:     return "XZ 壓縮檔";
-            case Format::Zst:    return "ZST 壓縮檔";
-        }
-    }
-    if (is_image_ext(base)) return "圖片檔案";
-    if (is_text_ext(base)) return "文字檔案";
-    return "檔案";
+    return type_label_for(classify_name(name));
 }
 
 }  // namespace archiver::gui

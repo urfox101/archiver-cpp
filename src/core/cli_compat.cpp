@@ -10,17 +10,10 @@ constexpr std::array<std::string_view, 4> kIgnoredExact{"-r", "-r-", "-r0", "-bd
 constexpr std::array<std::string_view, 4> kIgnoredPrefixes{"-bso", "-bse", "-bsp", "-mmt"};
 
 // rarc's own options that take a value; their value must not be reinterpreted.
-constexpr std::array<std::string_view, 15> kValueOptions{
-    "-o",       "--out",   "-p",        "--password", "-l",           "--level",
-    "--overwrite", "-f",   "--format",  "--prefix",   "--src-password", "-m",
-    "--max",    "--include", "--exclude"};
-
-[[nodiscard]] bool takes_value(std::string_view arg) noexcept {
-    for (const auto opt : kValueOptions) {
-        if (arg == opt) return true;
-    }
-    return arg == "--algo";
-}
+constexpr std::array<std::string_view, 17> kValueOptions{
+    "-o",          "--out",     "-p",        "--password", "-l",           "--level",
+    "--overwrite", "-f",        "--format",  "--prefix",   "--src-password", "-m",
+    "--message",   "--max",     "--include", "--exclude",  "--algo"};
 
 [[nodiscard]] bool all_digits(std::string_view s) noexcept {
     if (s.empty()) return false;
@@ -31,6 +24,13 @@ constexpr std::array<std::string_view, 15> kValueOptions{
 }
 
 }  // namespace
+
+bool option_takes_value(std::string_view arg) noexcept {
+    for (const auto opt : kValueOptions) {
+        if (arg == opt) return true;
+    }
+    return false;
+}
 
 bool has_wildcard(std::string_view text) noexcept {
     return text.find_first_of("*?") != std::string_view::npos;
@@ -57,9 +57,14 @@ NormalizedArgs normalize_switches(std::span<const std::string> args) {
         }
         if (a == "--") {
             positional_only = true;
+            out.positional_from = v.size();
             continue;
         }
-        if (takes_value(a)) {
+        if (a == "--json") {
+            out.json = true;
+            continue;
+        }
+        if (option_takes_value(a)) {
             v.emplace_back(a);
             if (i + 1 < args.size()) v.push_back(args[++i]);
             continue;
@@ -111,6 +116,7 @@ NormalizedArgs normalize_switches(std::span<const std::string> args) {
             v.emplace_back(a);  // let the command report it as unknown
         }
     }
+    if (!positional_only) out.positional_from = v.size();
     return out;
 }
 

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
@@ -81,6 +82,89 @@ void write_file_bytes_atomic(const fs::path& dst, std::span<const std::uint8_t> 
     cleanup.dismiss();
 }
 
+// Read-only stream over bytes owned elsewhere: TAR parsing no longer copies the whole
+// decompressed archive into a std::string and then into an istringstream.
+class SpanStreamBuf final : public std::streambuf {
+public:
+    explicit SpanStreamBuf(std::span<const std::uint8_t> bytes) {
+        char* p = const_cast<char*>(reinterpret_cast<const char*>(bytes.data()));
+        setg(p, p, p + bytes.size());
+    }
+
+protected:
+    pos_type seekoff(off_type off, std::ios_base::seekdir dir, std::ios_base::openmode which) override {
+        if ((which & std::ios_base::in) == 0) return pos_type(off_type(-1));
+        const off_type base = (dir == std::ios_base::beg)   ? 0
+                              : (dir == std::ios_base::cur) ? gptr() - eback()
+                                                            : egptr() - eback();
+        const off_type target = base + off;
+        if (target < 0 || target > egptr() - eback()) return pos_type(off_type(-1));
+        setg(eback(), eback() + target, egptr());
+        return pos_type(target);
+    }
+    pos_type seekpos(pos_type pos, std::ios_base::openmode which) override {
+        return seekoff(off_type(pos), std::ios_base::beg, which);
+    }
+};
+
+class SpanIStream final : public std::istream {
+public:
+    explicit SpanIStream(std::span<const std::uint8_t> bytes) : std::istream(nullptr), buf_(bytes) {
+        rdbuf(&buf_);
+    }
+
+private:
+    SpanStreamBuf buf_;
+};
+
+// Write-only stream that appends to a std::string, which is then taken without the
+// copy std::ostringstream::str() makes.
+class StringSinkBuf final : public std::streambuf {
+public:
+    [[nodiscard]] std::string take() { return std::move(out_); }
+
+protected:
+    int_type overflow(int_type ch) override {
+        if (traits_type::eq_int_type(ch, traits_type::eof())) return traits_type::not_eof(ch);
+        out_.push_back(traits_type::to_char_type(ch));
+        return ch;
+    }
+    std::streamsize xsputn(const char* s, std::streamsize n) override {
+        out_.append(s, static_cast<std::size_t>(n));
+        return n;
+    }
+
+private:
+    std::string out_{};
+};
+
+class StringSink final : public std::ostream {
+public:
+    StringSink() : std::ostream(nullptr) { rdbuf(&buf_); }
+    [[nodiscard]] std::string take() { return buf_.take(); }
+
+private:
+    StringSinkBuf buf_;
+};
+
+[[nodiscard]] std::span<const std::uint8_t> bytes_of(const std::string& s) noexcept {
+    return {reinterpret_cast<const std::uint8_t*>(s.data()), s.size()};
+}
+
+// A TAR archive's uncompressed bytes. Plain .tar files are used as read, without the
+// extra copy decompress_stream(Format::Tar, ...) makes.
+struct TarBytes {
+    std::vector<std::uint8_t> raw{};
+    std::vector<std::uint8_t> plain{};
+    bool plain_is_raw{false};
+
+    [[nodiscard]] std::span<const std::uint8_t> view() const noexcept {
+        return plain_is_raw ? std::span<const std::uint8_t>(raw) : std::span<const std::uint8_t>(plain);
+    }
+};
+
+[[nodiscard]] TarBytes load_tar(const fs::path& archive, Format fmt);
+
 [[nodiscard]] bool is_tar_family(Format f) noexcept {
     return f == Format::Tar || f == Format::TarGz || f == Format::TarBz2 || f == Format::TarZst;
 }
@@ -101,11 +185,11 @@ void write_file_bytes_atomic(const fs::path& dst, std::span<const std::uint8_t> 
     return false;
 }
 
-[[nodiscard]] std::vector<std::uint8_t> build_tar_bytes(
+[[nodiscard]] std::string build_tar_bytes(
     std::span<const fs::path> inputs,
     std::string_view prefix,
     const Progress& progress) {
-    std::ostringstream oss(std::ios::binary);
+    StringSink oss;
     tar::TarWriter writer(oss);
     const std::string clean_prefix = norm_entry_name(prefix);
     auto join_arc = [&](const std::string& rel) {
@@ -121,6 +205,22 @@ void write_file_bytes_atomic(const fs::path& dst, std::span<const std::uint8_t> 
         const std::string base = path_to_utf8(inp.filename());
         if (fs::is_directory(inp)) {
             writer.write_dir(join_arc(base), now);
+            std::vector<fastfs::WalkEntry> tree;
+            if (fastfs::walk_tree(inp, tree)) {
+                // Same entries and order as the loop below, without a stat and a
+                // canonicalising fs::relative call per entry.
+                for (const auto& w : tree) {
+                    progress.check_cancelled();
+                    const std::string arc = join_arc(base + "/" + norm_entry_name(path_to_utf8(w.rel)));
+                    if (w.is_dir) {
+                        writer.write_dir(arc, now);
+                    } else {
+                        const auto bytes = read_file_bytes(w.path);
+                        writer.write_file(arc, bytes, now);
+                    }
+                }
+                continue;
+            }
             for (const auto& de : fs::recursive_directory_iterator(inp)) {
                 progress.check_cancelled();
                 const fs::path rel = fs::relative(de.path(), inp);
@@ -138,8 +238,19 @@ void write_file_bytes_atomic(const fs::path& dst, std::span<const std::uint8_t> 
         }
     }
     writer.finish();
-    const std::string str = oss.str();
-    return std::vector<std::uint8_t>(str.begin(), str.end());
+    return oss.take();
+}
+
+TarBytes load_tar(const fs::path& archive, Format fmt) {
+    TarBytes t;
+    t.raw = read_file_bytes(archive);
+    if (fmt == Format::Tar) {
+        t.plain_is_raw = true;
+    } else {
+        t.plain = codecs::decompress_stream(fmt, t.raw);
+        std::vector<std::uint8_t>().swap(t.raw);
+    }
+    return t;
 }
 
 }  // namespace
@@ -162,9 +273,14 @@ std::optional<std::string> format_timestamp(std::int64_t unix_secs) {
 #else
     if (localtime_r(&t, &tm_val) == nullptr) return std::nullopt;
 #endif
-    std::ostringstream oss;
-    oss << std::put_time(&tm_val, "%Y-%m-%d %H:%M");
-    return oss.str();
+    // Same text as std::put_time(&tm_val, "%Y-%m-%d %H:%M"), without building an
+    // ostringstream and locale facet per call (about 15 us each on MinGW).
+    char buf[32];
+    const int len = std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d",
+                                  tm_val.tm_year + 1900, tm_val.tm_mon + 1, tm_val.tm_mday,
+                                  tm_val.tm_hour, tm_val.tm_min);
+    if (len <= 0 || static_cast<std::size_t>(len) >= sizeof(buf)) return std::nullopt;
+    return std::string(buf, static_cast<std::size_t>(len));
 }
 
 fs::path suggest_output(std::span<const fs::path> inputs, Format fmt) {
@@ -197,10 +313,8 @@ std::vector<Entry> list(
         return {std::move(e)};
     }
     if (is_tar_family(fmt)) {
-        const auto raw = read_file_bytes(archive);
-        const auto tar_bytes = codecs::decompress_stream(fmt, raw);
-        std::string s(reinterpret_cast<const char*>(tar_bytes.data()), tar_bytes.size());
-        std::istringstream iss(std::move(s), std::ios::binary);
+        const auto tar_bytes = load_tar(archive, fmt);
+        SpanIStream iss(tar_bytes.view());
         std::vector<Entry> entries;
         tar::read_tar_stream(
             iss,
@@ -236,10 +350,8 @@ std::uint64_t test(
     }
     if (is_tar_family(fmt)) {
         progress.check_cancelled();
-        const auto raw = read_file_bytes(archive);
-        const auto tar_bytes = codecs::decompress_stream(fmt, raw);
-        std::string s(reinterpret_cast<const char*>(tar_bytes.data()), tar_bytes.size());
-        std::istringstream iss(std::move(s), std::ios::binary);
+        const auto tar_bytes = load_tar(archive, fmt);
+        SpanIStream iss(tar_bytes.view());
         std::uint64_t count = 0;
         tar::read_tar_stream(
             iss,
@@ -293,14 +405,13 @@ void extract(
     }
     if (is_tar_family(fmt)) {
         progress.check_cancelled();
-        const auto raw = read_file_bytes(archive);
-        const auto tar_bytes = codecs::decompress_stream(fmt, raw);
+        const auto tar_bytes = load_tar(archive, fmt);
         std::error_code ec;
         fs::create_directories(dest, ec);
         if (ec) throw ArchiverError::io("failed creating dest dir: " + ec.message());
 
-        std::string s(reinterpret_cast<const char*>(tar_bytes.data()), tar_bytes.size());
-        std::istringstream iss(std::move(s), std::ios::binary);
+        SpanIStream iss(tar_bytes.view());
+        fs::path last_parent;
         tar::read_tar_stream(
             iss,
             [&](const tar::TarHeader& h, const auto& read_data) {
@@ -315,8 +426,13 @@ void extract(
                     return true;
                 }
                 if (target->has_parent_path()) {
-                    fs::create_directories(target->parent_path(), ec);
-                    if (ec) throw ArchiverError::io("failed creating parent dir: " + ec.message());
+                    // Consecutive files usually share a folder: create (or confirm) it once.
+                    auto parent = target->parent_path();
+                    if (parent != last_parent) {
+                        fs::create_directories(parent, ec);
+                        if (ec) throw ArchiverError::io("failed creating parent dir: " + ec.message());
+                        last_parent = std::move(parent);
+                    }
                 }
                 std::ofstream ofs(*target, std::ios::binary | std::ios::trunc);
                 if (!ofs) throw ArchiverError::io("cannot write extracted file: " + path_to_utf8(*target));
@@ -366,7 +482,11 @@ void create(
     }
     if (is_tar_family(opts.format)) {
         const auto tar_bytes = build_tar_bytes(inputs, {}, progress);
-        const auto comp = codecs::compress_stream(opts.format, tar_bytes, lvl, threads());
+        if (opts.format == Format::Tar) {
+            write_file_bytes_atomic(output, bytes_of(tar_bytes));
+            return;
+        }
+        const auto comp = codecs::compress_stream(opts.format, bytes_of(tar_bytes), lvl, threads());
         write_file_bytes_atomic(output, comp);
         return;
     }
@@ -393,8 +513,7 @@ void add(
         const auto new_tar_bytes = build_tar_bytes(inputs, prefix, progress);
         std::unordered_set<std::string> new_names;
         {
-            std::string ns(reinterpret_cast<const char*>(new_tar_bytes.data()), new_tar_bytes.size());
-            std::istringstream niss(std::move(ns), std::ios::binary);
+            SpanIStream niss(bytes_of(new_tar_bytes));
             tar::read_tar_stream(
                 niss,
                 [&](const tar::TarHeader& h, const auto&) {
@@ -404,12 +523,10 @@ void add(
                 progress);
         }
 
-        const auto raw = read_file_bytes(archive);
-        const auto old_tar_bytes = codecs::decompress_stream(fmt, raw);
-        std::string os(reinterpret_cast<const char*>(old_tar_bytes.data()), old_tar_bytes.size());
-        std::istringstream oiss(std::move(os), std::ios::binary);
+        const auto old_tar_bytes = load_tar(archive, fmt);
+        SpanIStream oiss(old_tar_bytes.view());
 
-        std::ostringstream merged(std::ios::binary);
+        StringSink merged;
         tar::TarWriter writer(merged);
         tar::read_tar_stream(
             oiss,
@@ -429,8 +546,7 @@ void add(
             },
             progress);
 
-        std::string ns2(reinterpret_cast<const char*>(new_tar_bytes.data()), new_tar_bytes.size());
-        std::istringstream niss2(std::move(ns2), std::ios::binary);
+        SpanIStream niss2(bytes_of(new_tar_bytes));
         tar::read_tar_stream(
             niss2,
             [&](const tar::TarHeader& h, const auto& read_data) {
@@ -449,12 +565,8 @@ void add(
             progress);
         writer.finish();
 
-        const std::string final_tar = merged.str();
-        const auto comp = codecs::compress_stream(
-            fmt,
-            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(final_tar.data()),
-                                          final_tar.size()),
-            lvl, threads());
+        const std::string final_tar = merged.take();
+        const auto comp = codecs::compress_stream(fmt, bytes_of(final_tar), lvl, threads());
         write_file_bytes_atomic(archive, comp);
         return;
     }
@@ -475,12 +587,10 @@ void remove_entries(
         std::vector<std::string> targets;
         for (const auto& n : names) targets.push_back(norm_entry_name(n));
 
-        const auto raw = read_file_bytes(archive);
-        const auto old_tar_bytes = codecs::decompress_stream(fmt, raw);
-        std::string os(reinterpret_cast<const char*>(old_tar_bytes.data()), old_tar_bytes.size());
-        std::istringstream oiss(std::move(os), std::ios::binary);
+        const auto old_tar_bytes = load_tar(archive, fmt);
+        SpanIStream oiss(old_tar_bytes.view());
 
-        std::ostringstream out_tar(std::ios::binary);
+        StringSink out_tar;
         tar::TarWriter writer(out_tar);
         bool removed_any = false;
         tar::read_tar_stream(
@@ -508,12 +618,9 @@ void remove_entries(
             progress);
         if (!removed_any) throw ArchiverError::not_found("no matching entries to delete");
         writer.finish();
-        const std::string s = out_tar.str();
+        const std::string s = out_tar.take();
         const auto lr = level_range(fmt);
-        const auto comp = codecs::compress_stream(
-            fmt,
-            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(s.data()), s.size()),
-            lr ? lr->default_level : 6, threads());
+        const auto comp = codecs::compress_stream(fmt, bytes_of(s), lr ? lr->default_level : 6, threads());
         write_file_bytes_atomic(archive, comp);
         return;
     }
@@ -539,12 +646,10 @@ void rename_entry(
         }
         if (from_norm == to_norm) return;
 
-        const auto raw = read_file_bytes(archive);
-        const auto old_tar_bytes = codecs::decompress_stream(fmt, raw);
-        std::string os(reinterpret_cast<const char*>(old_tar_bytes.data()), old_tar_bytes.size());
-        std::istringstream oiss(std::move(os), std::ios::binary);
+        const auto old_tar_bytes = load_tar(archive, fmt);
+        SpanIStream oiss(old_tar_bytes.view());
 
-        std::ostringstream out_tar(std::ios::binary);
+        StringSink out_tar;
         tar::TarWriter writer(out_tar);
         bool found = false;
         tar::read_tar_stream(
@@ -573,12 +678,9 @@ void rename_entry(
             progress);
         if (!found) throw ArchiverError::not_found("entry not found: " + from_norm);
         writer.finish();
-        const std::string s = out_tar.str();
+        const std::string s = out_tar.take();
         const auto lr = level_range(fmt);
-        const auto comp = codecs::compress_stream(
-            fmt,
-            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(s.data()), s.size()),
-            lr ? lr->default_level : 6, threads());
+        const auto comp = codecs::compress_stream(fmt, bytes_of(s), lr ? lr->default_level : 6, threads());
         write_file_bytes_atomic(archive, comp);
         return;
     }
@@ -623,10 +725,8 @@ EntryData read_entry(
         return EntryData{std::move(plain), trunc};
     }
     if (is_tar_family(fmt)) {
-        const auto raw = read_file_bytes(archive);
-        const auto tar_bytes = codecs::decompress_stream(fmt, raw);
-        std::string s(reinterpret_cast<const char*>(tar_bytes.data()), tar_bytes.size());
-        std::istringstream iss(std::move(s), std::ios::binary);
+        const auto tar_bytes = load_tar(archive, fmt);
+        SpanIStream iss(tar_bytes.view());
         std::optional<EntryData> found;
         tar::read_tar_stream(
             iss,
@@ -634,15 +734,11 @@ EntryData read_entry(
                 if (!h.is_dir && norm_entry_name(h.name) == target) {
                     EntryData ed{};
                     read_data([&](std::span<const std::uint8_t> chunk) {
-                        if (ed.bytes.size() <= max_bytes) {
-                            const std::size_t take =
-                                std::min<std::size_t>(chunk.size(), max_bytes + 1 - ed.bytes.size());
-                            ed.bytes.insert(ed.bytes.end(), chunk.begin(),
-                                            chunk.begin() + static_cast<std::ptrdiff_t>(take));
-                        }
+                        const auto prefix = chunk.first(
+                            std::min(chunk.size(), max_bytes - ed.bytes.size()));
+                        ed.bytes.insert(ed.bytes.end(), prefix.begin(), prefix.end());
+                        ed.truncated |= prefix.size() < chunk.size();
                     });
-                    ed.truncated = ed.bytes.size() > max_bytes;
-                    if (ed.truncated) ed.bytes.resize(max_bytes);
                     found = std::move(ed);
                     return false;
                 }

@@ -1,12 +1,21 @@
 #include "archiver/hash.hpp"
 
+#include "archiver/archive_ops.hpp"
 #include "archiver/crypto.hpp"
 #include "archiver/types.hpp"
 #include "archiver/utils.hpp"
+#include "codecs.hpp"
 
 #include <algorithm>
 #include <bit>
+#include <exception>
 #include <fstream>
+#include <memory>
+
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+#include <immintrin.h>
+#define ARCHIVER_SHA256_NI 1
+#endif
 
 namespace archiver::hash {
 namespace {
@@ -49,6 +58,120 @@ std::string crc_hex(std::uint32_t crc) {
     return to_hex(be);
 }
 
+// One SHA-256 compression of a 64-byte block (FIPS 180-4, portable).
+void sha256_compress_scalar(std::array<std::uint32_t, 8>& state, const std::byte* block) noexcept {
+    std::array<std::uint32_t, 64> w{};
+    for (std::size_t i = 0; i < 16; ++i) {
+        w[i] = (std::to_integer<std::uint32_t>(block[i * 4]) << 24U) |
+               (std::to_integer<std::uint32_t>(block[i * 4 + 1]) << 16U) |
+               (std::to_integer<std::uint32_t>(block[i * 4 + 2]) << 8U) |
+               std::to_integer<std::uint32_t>(block[i * 4 + 3]);
+    }
+    for (std::size_t i = 16; i < 64; ++i) {
+        const std::uint32_t s0 =
+            std::rotr(w[i - 15], 7) ^ std::rotr(w[i - 15], 18) ^ (w[i - 15] >> 3U);
+        const std::uint32_t s1 =
+            std::rotr(w[i - 2], 17) ^ std::rotr(w[i - 2], 19) ^ (w[i - 2] >> 10U);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    auto [a, b, c, d, e, f, g, h] = state;
+    for (std::size_t i = 0; i < 64; ++i) {
+        const std::uint32_t s1 = std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25);
+        const std::uint32_t ch = (e & f) ^ (~e & g);
+        const std::uint32_t t1 = h + s1 + ch + kRoundConstants[i] + w[i];
+        const std::uint32_t s0 = std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22);
+        const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        const std::uint32_t t2 = s0 + maj;
+        h = g;
+        g = f;
+        f = e;
+        e = d + t1;
+        d = c;
+        c = b;
+        b = a;
+        a = t1 + t2;
+    }
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+    state[5] += f;
+    state[6] += g;
+    state[7] += h;
+}
+
+#if defined(ARCHIVER_SHA256_NI)
+// The same compression with the x86 SHA extensions (Intel SHA-NI, AMD Zen and later).
+__attribute__((target("sha,sse4.1,ssse3"))) void sha256_compress_ni(
+    std::array<std::uint32_t, 8>& state, const std::byte* data, std::size_t blocks) noexcept {
+    const __m128i mask = _mm_set_epi64x(0x0c0d0e0f08090a0bLL, 0x0405060700010203LL);
+    __m128i tmp = _mm_loadu_si128(reinterpret_cast<const __m128i*>(state.data()));
+    __m128i state1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(state.data() + 4));
+    tmp = _mm_shuffle_epi32(tmp, 0xB1);
+    state1 = _mm_shuffle_epi32(state1, 0x1B);
+    __m128i state0 = _mm_alignr_epi8(tmp, state1, 8);
+    state1 = _mm_blend_epi16(state1, tmp, 0xF0);
+
+#define ARCHIVER_SHA256_ROUNDS4(m, k)                                                        \
+    do {                                                                                     \
+        const __m128i msg = _mm_add_epi32(                                                   \
+            (m), _mm_loadu_si128(reinterpret_cast<const __m128i*>(kRoundConstants.data() + (k)))); \
+        state1 = _mm_sha256rnds2_epu32(state1, state0, msg);                                 \
+        state0 = _mm_sha256rnds2_epu32(state0, state1, _mm_shuffle_epi32(msg, 0x0E));       \
+    } while (false)
+#define ARCHIVER_SHA256_SCHEDULE(a, b, c, d) \
+    (a) = _mm_sha256msg2_epu32(              \
+        _mm_add_epi32(_mm_sha256msg1_epu32((a), (b)), _mm_alignr_epi8((d), (c), 4)), (d))
+
+    const auto* p = reinterpret_cast<const std::uint8_t*>(data);
+    for (; blocks > 0; --blocks, p += kSha256BlockSize) {
+        const __m128i abef_save = state0;
+        const __m128i cdgh_save = state1;
+        __m128i m0 = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)), mask);
+        __m128i m1 = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 16)), mask);
+        __m128i m2 = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 32)), mask);
+        __m128i m3 = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 48)), mask);
+        ARCHIVER_SHA256_ROUNDS4(m0, 0);
+        ARCHIVER_SHA256_ROUNDS4(m1, 4);
+        ARCHIVER_SHA256_ROUNDS4(m2, 8);
+        ARCHIVER_SHA256_ROUNDS4(m3, 12);
+        for (std::size_t k = 16; k < 64; k += 16) {
+            ARCHIVER_SHA256_SCHEDULE(m0, m1, m2, m3);
+            ARCHIVER_SHA256_ROUNDS4(m0, k);
+            ARCHIVER_SHA256_SCHEDULE(m1, m2, m3, m0);
+            ARCHIVER_SHA256_ROUNDS4(m1, k + 4);
+            ARCHIVER_SHA256_SCHEDULE(m2, m3, m0, m1);
+            ARCHIVER_SHA256_ROUNDS4(m2, k + 8);
+            ARCHIVER_SHA256_SCHEDULE(m3, m0, m1, m2);
+            ARCHIVER_SHA256_ROUNDS4(m3, k + 12);
+        }
+        state0 = _mm_add_epi32(state0, abef_save);
+        state1 = _mm_add_epi32(state1, cdgh_save);
+    }
+#undef ARCHIVER_SHA256_SCHEDULE
+#undef ARCHIVER_SHA256_ROUNDS4
+
+    tmp = _mm_shuffle_epi32(state0, 0x1B);
+    state1 = _mm_shuffle_epi32(state1, 0xB1);
+    state0 = _mm_blend_epi16(tmp, state1, 0xF0);
+    state1 = _mm_alignr_epi8(state1, tmp, 8);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(state.data()), state0);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(state.data() + 4), state1);
+}
+#endif
+
+void sha256_compress(
+    std::array<std::uint32_t, 8>& state, const std::byte* data, std::size_t blocks) noexcept {
+#if defined(ARCHIVER_SHA256_NI)
+    if (cpu::has_sha_ni()) {
+        sha256_compress_ni(state, data, blocks);
+        return;
+    }
+#endif
+    for (; blocks > 0; --blocks, data += kSha256BlockSize) sha256_compress_scalar(state, data);
+}
+
 // Feeds a stream of chunks to the selected algorithm.
 class Hasher final {
 public:
@@ -56,7 +179,10 @@ public:
 
     void update(std::span<const std::byte> data) noexcept {
         switch (algo_) {
-            case Algorithm::Crc32: crc_ = crypto::crc32(data, crc_); break;
+            case Algorithm::Crc32:
+                crc_ = codecs::crc32_fast(
+                    {reinterpret_cast<const std::uint8_t*>(data.data()), data.size()}, crc_);
+                break;
             case Algorithm::Sha1: sha1_.update(data); break;
             case Algorithm::Sha256: sha256_.update(data); break;
         }
@@ -87,8 +213,15 @@ private:
 void collect(const fs::path& input, std::vector<fs::path>& files) {
     if (fs::is_directory(input)) {
         std::vector<fs::path> found;
-        for (const auto& entry : fs::recursive_directory_iterator(input)) {
-            if (entry.is_regular_file()) found.push_back(entry.path());
+        std::vector<fastfs::WalkEntry> tree;
+        if (fastfs::walk_tree(input, tree)) {
+            for (auto& entry : tree) {
+                if (!entry.is_dir) found.push_back(std::move(entry.path));
+            }
+        } else {
+            for (const auto& entry : fs::recursive_directory_iterator(input)) {
+                if (entry.is_regular_file()) found.push_back(entry.path());
+            }
         }
         std::sort(found.begin(), found.end());
         files.insert(files.end(), found.begin(), found.end());
@@ -104,59 +237,28 @@ void collect(const fs::path& input, std::vector<fs::path>& files) {
 Sha256::Sha256() noexcept : state_(kInitialState) {}
 
 void Sha256::process_block(std::span<const std::byte, kSha256BlockSize> block) noexcept {
-    std::array<std::uint32_t, 64> w{};
-    for (std::size_t i = 0; i < 16; ++i) {
-        w[i] = (std::to_integer<std::uint32_t>(block[i * 4]) << 24U) |
-               (std::to_integer<std::uint32_t>(block[i * 4 + 1]) << 16U) |
-               (std::to_integer<std::uint32_t>(block[i * 4 + 2]) << 8U) |
-               std::to_integer<std::uint32_t>(block[i * 4 + 3]);
-    }
-    for (std::size_t i = 16; i < 64; ++i) {
-        const std::uint32_t s0 =
-            std::rotr(w[i - 15], 7) ^ std::rotr(w[i - 15], 18) ^ (w[i - 15] >> 3U);
-        const std::uint32_t s1 =
-            std::rotr(w[i - 2], 17) ^ std::rotr(w[i - 2], 19) ^ (w[i - 2] >> 10U);
-        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-    }
-    auto [a, b, c, d, e, f, g, h] = state_;
-    for (std::size_t i = 0; i < 64; ++i) {
-        const std::uint32_t s1 = std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25);
-        const std::uint32_t ch = (e & f) ^ (~e & g);
-        const std::uint32_t t1 = h + s1 + ch + kRoundConstants[i] + w[i];
-        const std::uint32_t s0 = std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22);
-        const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-        const std::uint32_t t2 = s0 + maj;
-        h = g;
-        g = f;
-        f = e;
-        e = d + t1;
-        d = c;
-        c = b;
-        b = a;
-        a = t1 + t2;
-    }
-    state_[0] += a;
-    state_[1] += b;
-    state_[2] += c;
-    state_[3] += d;
-    state_[4] += e;
-    state_[5] += f;
-    state_[6] += g;
-    state_[7] += h;
+    sha256_compress(state_, block.data(), 1);
 }
 
 void Sha256::update(std::span<const std::byte> data) noexcept {
     total_bytes_ += data.size();
-    while (!data.empty()) {
+    if (buffered_ > 0) {
         const std::size_t take = std::min(kSha256BlockSize - buffered_, data.size());
         std::copy_n(data.begin(), take, buffer_.begin() + static_cast<std::ptrdiff_t>(buffered_));
         buffered_ += take;
         data = data.subspan(take);
-        if (buffered_ == kSha256BlockSize) {
-            process_block(buffer_);
-            buffered_ = 0;
-        }
+        if (buffered_ < kSha256BlockSize) return;
+        process_block(buffer_);
+        buffered_ = 0;
     }
+    // Whole blocks are compressed straight from the caller's buffer.
+    const std::size_t blocks = data.size() / kSha256BlockSize;
+    if (blocks > 0) {
+        sha256_compress(state_, data.data(), blocks);
+        data = data.subspan(blocks * kSha256BlockSize);
+    }
+    std::copy_n(data.begin(), data.size(), buffer_.begin());
+    buffered_ = data.size();
 }
 
 Sha256Digest Sha256::finalize() noexcept {
@@ -215,12 +317,14 @@ std::string file_digest_hex(Algorithm algo, const fs::path& file) {
     std::ifstream in(file, std::ios::binary);
     if (!in) throw ArchiverError::io("Cannot open " + path_to_utf8(file));
     Hasher h(algo);
-    std::vector<char> buf(kFileChunk);
+    // One uninitialised read buffer per thread: allocating and zeroing 1 MiB for
+    // every file used to cost more than hashing a small file.
+    thread_local const std::unique_ptr<char[]> buf = std::make_unique_for_overwrite<char[]>(kFileChunk);
     while (in) {
-        in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+        in.read(buf.get(), static_cast<std::streamsize>(kFileChunk));
         const auto got = static_cast<std::size_t>(in.gcount());
         if (got == 0) break;
-        h.update(std::as_bytes(std::span<const char>(buf.data(), got)));
+        h.update(std::as_bytes(std::span<const char>(buf.get(), got)));
     }
     if (in.bad()) throw ArchiverError::io("Read failed: " + path_to_utf8(file));
     return h.finish();
@@ -229,10 +333,26 @@ std::string file_digest_hex(Algorithm algo, const fs::path& file) {
 std::vector<FileDigest> digest_paths(Algorithm algo, std::span<const fs::path> inputs) {
     std::vector<fs::path> files;
     for (const auto& input : inputs) collect(input, files);
-    std::vector<FileDigest> out;
-    out.reserve(files.size());
-    for (const auto& f : files) {
-        out.push_back(FileDigest{f, fs::file_size(f), file_digest_hex(algo, f)});
+
+    // Files are hashed concurrently; results keep the sorted order and the first
+    // failure in that order is rethrown, exactly as the sequential loop did.
+    std::vector<FileDigest> out(files.size());
+    std::vector<std::exception_ptr> errors(files.size());
+    std::atomic<std::size_t> first_error{files.size()};
+    parallel::for_each_index(files.size(), threads(), [&](std::size_t i) {
+        if (i > first_error.load(std::memory_order_relaxed)) return;
+        try {
+            const auto& f = files[i];
+            out[i] = FileDigest{f, fs::file_size(f), file_digest_hex(algo, f)};
+        } catch (...) {
+            errors[i] = std::current_exception();
+            std::size_t seen = first_error.load(std::memory_order_relaxed);
+            while (i < seen && !first_error.compare_exchange_weak(seen, i)) {
+            }
+        }
+    });
+    for (const auto& e : errors) {
+        if (e) std::rethrow_exception(e);
     }
     return out;
 }

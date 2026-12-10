@@ -1,11 +1,18 @@
 #include "archiver/crypto.hpp"
 
+#include "codecs.hpp"
+
 #include <algorithm>
 #include <bit>
 #include <cassert>
 #include <cstring>
 #include <limits>
 #include <string>
+
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+#include <immintrin.h>
+#define ARCHIVER_X86_CRYPTO 1
+#endif
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -88,6 +95,194 @@ inline constexpr std::array<std::uint32_t, 8> kAesRcon = {
     return static_cast<std::uint8_t>((x << 1U) ^ (((x >> 7U) & 1U) * 0x1BU));
 }
 
+#if defined(ARCHIVER_X86_CRYPTO)
+// SHA-1 compression with the x86 SHA extensions (Intel SHA-NI, AMD Zen and later),
+// for `blocks` consecutive 64-byte blocks.
+__attribute__((target("sha,sse4.1,ssse3"))) void sha1_compress_ni(
+    std::array<std::uint32_t, 5>& state, const std::byte* data, std::size_t blocks) noexcept {
+    const __m128i mask = _mm_set_epi64x(0x0001020304050607LL, 0x08090a0b0c0d0e0fLL);
+    __m128i abcd = _mm_shuffle_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(state.data())), 0x1B);
+    __m128i e0 = _mm_set_epi32(static_cast<int>(state[4]), 0, 0, 0);
+    __m128i e1;
+    __m128i m0;
+    __m128i m1;
+    __m128i m2;
+    __m128i m3;
+    const auto* p = reinterpret_cast<const std::uint8_t*>(data);
+    for (; blocks > 0; --blocks, p += kSha1BlockSize) {
+        const __m128i abcd_save = abcd;
+        const __m128i e0_save = e0;
+        // Rounds 0-79, four at a time: message schedule interleaved with the rounds.
+        m0 = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 0)), mask);
+        e0 = _mm_add_epi32(e0, m0);
+        e1 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 0);
+        m1 = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 16)), mask);
+        e1 = _mm_sha1nexte_epu32(e1, m1);
+        e0 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 0);
+        m0 = _mm_sha1msg1_epu32(m0, m1);
+        m2 = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 32)), mask);
+        e0 = _mm_sha1nexte_epu32(e0, m2);
+        e1 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 0);
+        m1 = _mm_sha1msg1_epu32(m1, m2);
+        m0 = _mm_xor_si128(m0, m2);
+        m3 = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 48)), mask);
+        e1 = _mm_sha1nexte_epu32(e1, m3);
+        e0 = abcd;
+        m0 = _mm_sha1msg2_epu32(m0, m3);
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 0);
+        m2 = _mm_sha1msg1_epu32(m2, m3);
+        m1 = _mm_xor_si128(m1, m3);
+        e0 = _mm_sha1nexte_epu32(e0, m0);
+        e1 = abcd;
+        m1 = _mm_sha1msg2_epu32(m1, m0);
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 0);
+        m3 = _mm_sha1msg1_epu32(m3, m0);
+        m2 = _mm_xor_si128(m2, m0);
+        e1 = _mm_sha1nexte_epu32(e1, m1);
+        e0 = abcd;
+        m2 = _mm_sha1msg2_epu32(m2, m1);
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 1);
+        m0 = _mm_sha1msg1_epu32(m0, m1);
+        m3 = _mm_xor_si128(m3, m1);
+        e0 = _mm_sha1nexte_epu32(e0, m2);
+        e1 = abcd;
+        m3 = _mm_sha1msg2_epu32(m3, m2);
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 1);
+        m1 = _mm_sha1msg1_epu32(m1, m2);
+        m0 = _mm_xor_si128(m0, m2);
+        e1 = _mm_sha1nexte_epu32(e1, m3);
+        e0 = abcd;
+        m0 = _mm_sha1msg2_epu32(m0, m3);
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 1);
+        m2 = _mm_sha1msg1_epu32(m2, m3);
+        m1 = _mm_xor_si128(m1, m3);
+        e0 = _mm_sha1nexte_epu32(e0, m0);
+        e1 = abcd;
+        m1 = _mm_sha1msg2_epu32(m1, m0);
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 1);
+        m3 = _mm_sha1msg1_epu32(m3, m0);
+        m2 = _mm_xor_si128(m2, m0);
+        e1 = _mm_sha1nexte_epu32(e1, m1);
+        e0 = abcd;
+        m2 = _mm_sha1msg2_epu32(m2, m1);
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 1);
+        m0 = _mm_sha1msg1_epu32(m0, m1);
+        m3 = _mm_xor_si128(m3, m1);
+        e0 = _mm_sha1nexte_epu32(e0, m2);
+        e1 = abcd;
+        m3 = _mm_sha1msg2_epu32(m3, m2);
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 2);
+        m1 = _mm_sha1msg1_epu32(m1, m2);
+        m0 = _mm_xor_si128(m0, m2);
+        e1 = _mm_sha1nexte_epu32(e1, m3);
+        e0 = abcd;
+        m0 = _mm_sha1msg2_epu32(m0, m3);
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 2);
+        m2 = _mm_sha1msg1_epu32(m2, m3);
+        m1 = _mm_xor_si128(m1, m3);
+        e0 = _mm_sha1nexte_epu32(e0, m0);
+        e1 = abcd;
+        m1 = _mm_sha1msg2_epu32(m1, m0);
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 2);
+        m3 = _mm_sha1msg1_epu32(m3, m0);
+        m2 = _mm_xor_si128(m2, m0);
+        e1 = _mm_sha1nexte_epu32(e1, m1);
+        e0 = abcd;
+        m2 = _mm_sha1msg2_epu32(m2, m1);
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 2);
+        m0 = _mm_sha1msg1_epu32(m0, m1);
+        m3 = _mm_xor_si128(m3, m1);
+        e0 = _mm_sha1nexte_epu32(e0, m2);
+        e1 = abcd;
+        m3 = _mm_sha1msg2_epu32(m3, m2);
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 2);
+        m1 = _mm_sha1msg1_epu32(m1, m2);
+        m0 = _mm_xor_si128(m0, m2);
+        e1 = _mm_sha1nexte_epu32(e1, m3);
+        e0 = abcd;
+        m0 = _mm_sha1msg2_epu32(m0, m3);
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 3);
+        m2 = _mm_sha1msg1_epu32(m2, m3);
+        m1 = _mm_xor_si128(m1, m3);
+        e0 = _mm_sha1nexte_epu32(e0, m0);
+        e1 = abcd;
+        m1 = _mm_sha1msg2_epu32(m1, m0);
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 3);
+        m3 = _mm_sha1msg1_epu32(m3, m0);
+        m2 = _mm_xor_si128(m2, m0);
+        e1 = _mm_sha1nexte_epu32(e1, m1);
+        e0 = abcd;
+        m2 = _mm_sha1msg2_epu32(m2, m1);
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 3);
+        m3 = _mm_xor_si128(m3, m1);
+        e0 = _mm_sha1nexte_epu32(e0, m2);
+        e1 = abcd;
+        m3 = _mm_sha1msg2_epu32(m3, m2);
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 3);
+        e1 = _mm_sha1nexte_epu32(e1, m3);
+        e0 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 3);
+        e0 = _mm_sha1nexte_epu32(e0, e0_save);
+        abcd = _mm_add_epi32(abcd, abcd_save);
+    }
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(state.data()), _mm_shuffle_epi32(abcd, 0x1B));
+    state[4] = static_cast<std::uint32_t>(_mm_extract_epi32(e0, 3));
+}
+
+// AES-256 in WinZip's CTR mode (128-bit little-endian counter) for `blocks` whole
+// blocks, eight at a time, with the AES-NI instructions. Advances `counter`.
+__attribute__((target("aes,sse4.1"))) void aes256_ctr_ni(
+    const std::array<std::uint32_t, 60>& round_keys,
+    std::span<std::byte, kAesBlockSize> counter,
+    const std::byte* in,
+    std::byte* out,
+    std::size_t blocks) noexcept {
+    // FIPS-197 round key words hold their bytes big-endian; AES-NI takes them in order.
+    alignas(16) std::array<std::uint8_t, 15 * 16> key_bytes{};
+    for (std::size_t w = 0; w < 60; ++w) {
+        key_bytes[w * 4 + 0] = static_cast<std::uint8_t>(round_keys[w] >> 24U);
+        key_bytes[w * 4 + 1] = static_cast<std::uint8_t>(round_keys[w] >> 16U);
+        key_bytes[w * 4 + 2] = static_cast<std::uint8_t>(round_keys[w] >> 8U);
+        key_bytes[w * 4 + 3] = static_cast<std::uint8_t>(round_keys[w]);
+    }
+    __m128i rk[15];
+    for (std::size_t r = 0; r < 15; ++r) {
+        rk[r] = _mm_load_si128(reinterpret_cast<const __m128i*>(key_bytes.data() + r * 16));
+    }
+    secure_zero(std::as_writable_bytes(std::span{key_bytes}));
+
+    std::uint64_t lo = 0;
+    std::uint64_t hi = 0;
+    std::memcpy(&lo, counter.data(), 8);
+    std::memcpy(&hi, counter.data() + 8, 8);
+    while (blocks > 0) {
+        const std::size_t n = std::min<std::size_t>(blocks, 8);
+        __m128i x[8];
+        for (std::size_t j = 0; j < n; ++j) {
+            x[j] = _mm_xor_si128(_mm_set_epi64x(static_cast<long long>(hi), static_cast<long long>(lo)), rk[0]);
+            if (++lo == 0) ++hi;
+        }
+        for (std::size_t r = 1; r < 14; ++r) {
+            for (std::size_t j = 0; j < n; ++j) x[j] = _mm_aesenc_si128(x[j], rk[r]);
+        }
+        for (std::size_t j = 0; j < n; ++j) {
+            const __m128i ks = _mm_aesenclast_si128(x[j], rk[14]);
+            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(in + j * 16));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(out + j * 16), _mm_xor_si128(v, ks));
+        }
+        in += n * 16;
+        out += n * 16;
+        blocks -= n;
+    }
+    std::memcpy(counter.data(), &lo, 8);
+    std::memcpy(counter.data() + 8, &hi, 8);
+    for (auto& r : rk) r = _mm_setzero_si128();
+}
+#endif
+
 #if !defined(_WIN32)
 class ScopedFd final {
 public:
@@ -137,6 +332,12 @@ void Sha1::reset() noexcept {
 }
 
 void Sha1::process_block(std::span<const std::byte, kSha1BlockSize> block) noexcept {
+#if defined(ARCHIVER_X86_CRYPTO)
+    if (cpu::has_sha_ni()) {
+        sha1_compress_ni(state_, block.data(), 1);
+        return;
+    }
+#endif
     std::array<std::uint32_t, 80> w{};
     for (std::size_t i = 0; i < 16; ++i) {
         w[i] = load_be32(block.subspan(i * 4, 4).first<4>());
@@ -199,6 +400,13 @@ void Sha1::update(std::span<const std::byte> data) noexcept {
         }
     }
 
+#if defined(ARCHIVER_X86_CRYPTO)
+    if (cpu::has_sha_ni() && offset + kSha1BlockSize <= data.size()) {
+        const std::size_t blocks = (data.size() - offset) / kSha1BlockSize;
+        sha1_compress_ni(state_, data.data() + offset, blocks);
+        offset += blocks * kSha1BlockSize;
+    }
+#endif
     while (offset + kSha1BlockSize <= data.size()) {
         process_block(data.subspan(offset, kSha1BlockSize).first<kSha1BlockSize>());
         offset += kSha1BlockSize;
@@ -529,7 +737,22 @@ void Aes256Ctr::process(std::span<std::byte> data) noexcept {
 
 void Aes256Ctr::process(std::span<const std::byte> input, std::span<std::byte> output) noexcept {
     assert(input.size() == output.size());
-    for (std::size_t i = 0; i < input.size(); ++i) {
+    std::size_t i = 0;
+#if defined(ARCHIVER_X86_CRYPTO)
+    if (cpu::has_aes_ni()) {
+        // Use up the keystream left from the last call, then whole blocks with AES-NI.
+        // The keystream and counter sequence is the one the byte loop below produces.
+        for (; i < input.size() && keystream_offset_ < kAesBlockSize; ++i) {
+            output[i] = input[i] ^ keystream_[keystream_offset_++];
+        }
+        const std::size_t blocks = (input.size() - i) / kAesBlockSize;
+        if (blocks > 0) {
+            aes256_ctr_ni(round_keys_, counter_, input.data() + i, output.data() + i, blocks);
+            i += blocks * kAesBlockSize;
+        }
+    }
+#endif
+    for (; i < input.size(); ++i) {
         if (keystream_offset_ == kAesBlockSize) {
             refill_keystream();
         }

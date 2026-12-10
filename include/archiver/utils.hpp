@@ -38,7 +38,11 @@ public:
     Value(bool b) noexcept : data_(b) {}
     Value(int v) noexcept : data_(static_cast<std::int64_t>(v)) {}
     Value(std::int64_t v) noexcept : data_(v) {}
-    Value(std::uint64_t v) noexcept : data_(static_cast<std::int64_t>(v)) {}
+    // Values above INT64_MAX are stored as double: the sign and magnitude stay right
+    // (at double precision) instead of wrapping to a negative integer.
+    Value(std::uint64_t v) noexcept
+        : data_(v <= static_cast<std::uint64_t>(INT64_MAX) ? Storage(static_cast<std::int64_t>(v))
+                                                           : Storage(static_cast<double>(v))) {}
     Value(double v) noexcept : data_(v) {}
     Value(const char* s) : data_(std::string(s ? s : "")) {}
     Value(std::string_view s) : data_(std::string(s)) {}

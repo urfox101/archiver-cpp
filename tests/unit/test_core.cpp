@@ -5,6 +5,7 @@
 #include "archiver/tar_codec.hpp"
 #include "archiver/types.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -12,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -259,6 +261,88 @@ TEST_F(TempWorkspace, ZipAddDeleteRenameCommentsAndAes256) {
     }
     archiver::extract(enc, root_ / "good", "s3cr3t!");
     EXPECT_EQ(read_file(root_ / "good" / "one.txt"), "first payload");
+}
+
+TEST_F(TempWorkspace, ZipMetadataPreservesEntryAndCommentAcrossTailBoundaries) {
+    const fs::path archive = root_ / "sample.zip";
+    const std::string name = "folder/file.txt";
+    const std::string payload(96 * 1024, 'K');
+    write_raw_zip_single_entry(archive, name, payload);
+
+    for (const std::size_t size : {0U, 1U, 65534U, 65535U, 65536U}) {
+        SCOPED_TRACE(size);
+        const std::string comment(size, 'c');
+        archiver::set_comment(archive, comment);
+        if (size == 0) {
+            EXPECT_FALSE(archiver::read_comment(archive).has_value());
+        } else {
+            EXPECT_EQ(archiver::read_comment(archive), comment.substr(0, 65535));
+        }
+        const auto listed = archiver::list(archive);
+        ASSERT_EQ(listed.size(), 1U);
+        EXPECT_EQ(listed[0].name, name);
+        EXPECT_EQ(listed[0].size, payload.size());
+        EXPECT_EQ(listed[0].compressed, payload.size());
+        EXPECT_EQ(listed[0].crc32, archiver::crypto::crc32(to_bytes(payload)));
+        EXPECT_FALSE(listed[0].is_dir);
+        EXPECT_FALSE(listed[0].encrypted);
+        EXPECT_EQ(archiver::test(archive), 1U);
+    }
+}
+
+TEST_F(TempWorkspace, ZipCommentAndListStillValidateCentralRecords) {
+    const fs::path archive = root_ / "sample.zip";
+    const std::string name = "file.txt";
+    const std::string payload = "data";
+    write_raw_zip_single_entry(archive, name, payload);
+    archiver::set_comment(archive, "sample comment");
+    {
+        std::fstream stream(archive, std::ios::binary | std::ios::in | std::ios::out);
+        ASSERT_TRUE(stream);
+        const auto central_offset = 30 + name.size() + payload.size();
+        stream.seekp(static_cast<std::streamoff>(central_offset));
+        stream.put('\0');
+        ASSERT_TRUE(stream);
+    }
+    const auto expect_format_error = [](const auto& operation) {
+        try {
+            operation();
+            ADD_FAILURE() << "Expected a ZIP format error";
+        } catch (const archiver::ArchiverError& error) {
+            EXPECT_EQ(error.kind(), archiver::ErrorKind::Format);
+        }
+    };
+    expect_format_error([&] { (void)archiver::list(archive); });
+    expect_format_error([&] { (void)archiver::read_comment(archive); });
+    expect_format_error([&] { (void)archiver::test(archive); });
+}
+
+TEST_F(TempWorkspace, TarPreviewReturnsBoundedPrefixAtAllLimits) {
+    std::string payload(150000, '\0');
+    for (std::size_t i = 0; i < payload.size(); ++i) {
+        payload[i] = static_cast<char>('a' + i % 26);
+    }
+    const fs::path source = root_ / "payload.txt";
+    const fs::path empty = root_ / "empty.txt";
+    write_file(source, payload);
+    write_file(empty, "");
+    const std::array inputs{source, empty};
+    const fs::path archive = root_ / "sample.tar";
+    archiver::create(archive, inputs, archiver::CreateOptions{archiver::Format::Tar});
+
+    for (const std::size_t limit : {std::size_t{0}, std::size_t{1}, std::size_t{65536},
+                                   payload.size() - 1, payload.size(), payload.size() + 1,
+                                   std::numeric_limits<std::size_t>::max()}) {
+        SCOPED_TRACE(limit);
+        const auto result = archiver::read_entry(archive, "payload.txt", std::nullopt, limit);
+        ASSERT_EQ(result.bytes.size(), std::min(payload.size(), limit));
+        EXPECT_TRUE(std::equal(result.bytes.begin(), result.bytes.end(), payload.begin()));
+        EXPECT_EQ(result.truncated, limit < payload.size());
+
+        const auto no_data = archiver::read_entry(archive, "empty.txt", std::nullopt, limit);
+        EXPECT_TRUE(no_data.bytes.empty());
+        EXPECT_FALSE(no_data.truncated);
+    }
 }
 
 // ============================================================================

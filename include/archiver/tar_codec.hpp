@@ -15,8 +15,21 @@
 
 namespace archiver::tar {
 
+enum class LinkProbe {
+    Missing,  // nothing exists at the path
+    Plain,    // exists and does not redirect (file, directory, cloud placeholder)
+    Link,     // symlink, junction or another name-surrogate reparse point
+};
+
+// Classifies `p` without following it.
+[[nodiscard]] LinkProbe probe_link(const std::filesystem::path& p) noexcept;
+
 // Sanitizes an in-archive relative path so it cannot escape dest_dir (Zip-Slip protection).
-// Rejects absolute paths, drive letters (C:), ".." components, and NUL bytes.
+// Lexically rejects empty names, NUL bytes, absolute paths, drive letters (C:), ".."
+// components and any component containing ':'. Backslashes count as separators; empty
+// and "." components are dropped. It also rejects a name whose already-existing prefix
+// below dest_dir is a symlink or junction, because writing through it would leave
+// dest_dir. dest_dir itself is trusted and not probed.
 [[nodiscard]] std::optional<std::filesystem::path> safe_join(
     const std::filesystem::path& dest_dir,
     std::string_view raw_entry_name);
