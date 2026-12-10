@@ -378,7 +378,13 @@ NameCase gen_name_case(Rng& rng) {
     NameCase c;
     if (rng.chance(1, 3)) {
         c.directory = rng.chance(1, 2) ? gen_segment(rng, 20) + ".zip" : gen_segment(rng, 20);
+        // A backslash separates directories on Windows only; elsewhere it is an ordinary
+        // file-name character, so the name would not be in a directory at all.
+#ifdef _WIN32
         c.directory += rng.chance(1, 2) ? "/" : "\\";
+#else
+        c.directory += "/";
+#endif
     }
     c.stem = gen_segment(rng, 60);
     if (rng.chance(1, 8)) c.stem += ".tar";  // compound: "<stem>.tar" + ".gz" must be a tgz
