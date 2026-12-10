@@ -42,7 +42,7 @@ namespace fs = std::filesystem;
     std::vector<std::uint8_t> buf(static_cast<std::size_t>(sz));
     ifs.seekg(0);
     if (sz > 0) {
-        ifs.read(reinterpret_cast<char*>(buf.data()), sz);
+        chunked_io::read(ifs, reinterpret_cast<char*>(buf.data()), buf.size());
         if (!ifs) throw ArchiverError::io("failed reading file: " + path_to_utf8(p));
     }
     return buf;
@@ -65,8 +65,7 @@ void write_file_bytes_atomic(const fs::path& dst, std::span<const std::uint8_t> 
         std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
         if (!ofs) throw ArchiverError::io("cannot create temp file: " + path_to_utf8(tmp));
         if (!data.empty()) {
-            ofs.write(reinterpret_cast<const char*>(data.data()),
-                      static_cast<std::streamsize>(data.size()));
+            chunked_io::write(ofs, reinterpret_cast<const char*>(data.data()), data.size());
         }
         ofs.flush();
         if (!ofs) throw ArchiverError::io("failed writing temp file: " + path_to_utf8(tmp));
@@ -396,8 +395,7 @@ void extract(
         std::ofstream ofs(*target, std::ios::binary | std::ios::trunc);
         if (!ofs) throw ArchiverError::io("cannot write file: " + path_to_utf8(*target));
         if (!plain.empty()) {
-            ofs.write(reinterpret_cast<const char*>(plain.data()),
-                      static_cast<std::streamsize>(plain.size()));
+            chunked_io::write(ofs, reinterpret_cast<const char*>(plain.data()), plain.size());
         }
         ofs.flush();
         if (!ofs) throw ArchiverError::io("failed writing file: " + path_to_utf8(*target));
@@ -438,8 +436,7 @@ void extract(
                 if (!ofs) throw ArchiverError::io("cannot write extracted file: " + path_to_utf8(*target));
                 read_data([&](std::span<const std::uint8_t> chunk) {
                     if (!chunk.empty()) {
-                        ofs.write(reinterpret_cast<const char*>(chunk.data()),
-                                  static_cast<std::streamsize>(chunk.size()));
+                        chunked_io::write(ofs, reinterpret_cast<const char*>(chunk.data()), chunk.size());
                     }
                 });
                 ofs.flush();

@@ -825,6 +825,25 @@ TEST(PropertyArgumentParsing, EveryActionKeepsEveryArgumentVerbatim) {
                 want_kind = c.files.size() == 1 ? archiver::app::ActionKind::Open
                                                 : archiver::app::ActionKind::Compress;
                 expect_error = c.files.empty() || (!c.files.front().empty() && c.files.front().front() == '-');
+                if (!c.files.empty() && c.files.front() == "--") {
+                    // A leading "--" is the terminator, not a path: the rest are paths.
+                    const std::vector<std::string> rest(c.files.begin() + 1, c.files.end());
+                    auto terminated_args = args;
+                    terminated_args.insert(terminated_args.end(), c.files.begin(), c.files.end());
+                    try {
+                        const auto terminated = archiver::app::parse_invocation(terminated_args);
+                        PROP_REQUIRE(!rest.empty(), "'--' with no paths was accepted");
+                        PROP_REQUIRE(terminated.kind == (rest.size() == 1 ? archiver::app::ActionKind::Open
+                                                                          : archiver::app::ActionKind::Compress),
+                                     "action kind " << static_cast<int>(terminated.kind));
+                        const std::string mismatch = files_mismatch(terminated.files, rest);
+                        PROP_REQUIRE(mismatch.empty(), mismatch);
+                    } catch (const ArchiverError& error) {
+                        PROP_REQUIRE(rest.empty(), "unexpected error: " << error.what());
+                        PROP_REQUIRE(error.kind() == ErrorKind::Unsupported, "wrong error kind");
+                    }
+                    return {};
+                }
                 if (!c.files.empty() && (c.files.front() == "--help" || c.files.front() == "-h")) {
                     // The one switch that is legitimately meaningful as a first argument.
                     auto help_args = args;

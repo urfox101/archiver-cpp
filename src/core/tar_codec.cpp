@@ -1,5 +1,7 @@
 #include "archiver/tar_codec.hpp"
 
+#include "codecs.hpp"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -303,8 +305,7 @@ void TarWriter::write_file(
     write_pax_header(name, data.size(), mtime);
     write_ustar_block(name, '0', data.size(), mtime, mode);
     if (!data.empty()) {
-        out_.write(reinterpret_cast<const char*>(data.data()),
-                   static_cast<std::streamsize>(data.size()));
+        chunked_io::write(out_, reinterpret_cast<const char*>(data.data()), data.size());
         write_zero_padding(out_, data.size());
     }
     if (!out_) throw ArchiverError::io("failed to write TAR file data");
@@ -437,10 +438,10 @@ void read_tar_stream(std::istream& in, const TarEntryCallback& on_entry, const P
         th.name = std::move(name);
         th.size = entry_size;
         const std::uint64_t raw_mtime = parse_octal(hdr.data() + 136, 12).value_or(0);
-        th.mtime = pax_mtime.value_or(
-            raw_mtime <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
-                ? static_cast<std::int64_t>(raw_mtime)
-                : 0);
+        th.mtime = raw_mtime <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
+                       ? static_cast<std::int64_t>(raw_mtime)
+                       : 0;
+        if (pax_mtime.has_value()) th.mtime = *pax_mtime;
         // Only the permission bits survive TarWriter (mode & 07777), so narrowing is benign.
         th.mode = static_cast<std::uint32_t>(parse_octal(hdr.data() + 100, 8).value_or(0644));
         th.is_dir = (typeflag == '5') || (!th.name.empty() && th.name.back() == '/');
