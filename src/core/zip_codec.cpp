@@ -122,7 +122,7 @@ void wr_u64(std::vector<std::uint8_t>& out, std::uint64_t v) {
     std::vector<std::uint8_t> buf(length);
     if (!buf.empty()) {
         input.seekg(static_cast<std::streamoff>(offset));
-        input.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(length));
+        chunked_io::read(input, reinterpret_cast<char*>(buf.data()), length);
         if (!input) throw ArchiverError::io("failed reading file: " + path_to_utf8(path));
     }
     return buf;
@@ -154,8 +154,7 @@ void write_all_bytes_atomic(const fs::path& dst, std::span<const std::uint8_t> d
         std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
         if (!ofs) throw ArchiverError::io("cannot create temp file: " + path_to_utf8(tmp));
         if (!data.empty()) {
-            ofs.write(reinterpret_cast<const char*>(data.data()),
-                      static_cast<std::streamsize>(data.size()));
+            chunked_io::write(ofs, reinterpret_cast<const char*>(data.data()), data.size());
         }
         ofs.flush();
         if (!ofs) throw ArchiverError::io("failed writing temp file: " + path_to_utf8(tmp));
@@ -999,8 +998,7 @@ void zip_extract(
             throw ArchiverError::io("cannot write extracted file: " + path_to_utf8(*safe_target));
         }
         if (!plain.empty()) {
-            ofs.write(reinterpret_cast<const char*>(plain.data()),
-                      static_cast<std::streamsize>(plain.size()));
+            chunked_io::write(ofs, reinterpret_cast<const char*>(plain.data()), plain.size());
         }
         ofs.flush();
         if (!ofs) {

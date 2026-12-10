@@ -156,4 +156,8 @@ build/benchmark-after/archiver_benchmark.exe folder 100000
 
 ## Windows 建置驗證
 
-整合後的 MinGW GCC 16.2.0 Release 全新建置沒有警告，104 項 CTest 連續三次全部通過。另有一項建立 65,537 個檔案的測試預設停用，需手動執行。第一輪曾以 Clang AddressSanitizer 建置驗證，第二輪與整合階段沒有重跑。Linux 建置未在本機驗證。
+MinGW GCC 16.2.0 Release 全新建置沒有警告，106 項 CTest 全部通過。另有一項建立 65,537 個檔案的測試預設停用，需手動執行。
+
+Clang 23.1.7 AddressSanitizer 建置同樣通過 106 項 CTest，沒有任何 ASan 報告，CLI 測試執行的 `rarc` 與 `archiver` 也是 ASan 建置。屬性測試另以種子 7、20 倍迭代在 ASan 下通過，停用的 65,537 個檔案測試也在 ASan 下手動執行通過。建置使用 x64 Visual C++ 2022 環境的 `clang-cl`、Release CRT、`/fsanitize=address /Oy-` 和 C++ 的 `/EHsc`。GoogleTest 需以相同旗標建置，否則連結時 `annotate_string` 不相符。連結明確帶入 `clang_rt.asan_dynamic-x86_64.lib` 與 `/WHOLEARCHIVE:clang_rt.asan_dynamic_runtime_thunk-x86_64.lib`，採用 `/OPT:NOLLDTAILMERGE` 與 `/MANIFEST:NO`。建置與執行時 LLVM 的 ASan DLL 目錄須排在 `PATH` 最前面，否則會載入 Visual C++ 附帶的版本而無法啟動。ASan 執行使用 `halt_on_error=1`。
+
+Linux 建置與測試由 GitHub Actions 驗證。

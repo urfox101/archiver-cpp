@@ -7,9 +7,39 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <istream>
+#include <ostream>
 #include <span>
 #include <thread>
 #include <vector>
+
+namespace archiver::chunked_io {
+
+// The C runtime behind file streams on Windows rejects a single read or write of more
+// than INT_MAX bytes, so whole-buffer transfers go through the stream in bounded pieces.
+// The stream's own state reports failure, as with a direct read() or write().
+inline constexpr std::size_t kMaxCall = std::size_t{1} << 30;
+
+inline void read(std::istream& in, char* data, std::size_t size, std::size_t max_call = kMaxCall) {
+    while (size != 0 && in) {
+        const std::size_t step = std::min(size, max_call);
+        in.read(data, static_cast<std::streamsize>(step));
+        data += step;
+        size -= step;
+    }
+}
+
+inline void write(std::ostream& out, const char* data, std::size_t size,
+                  std::size_t max_call = kMaxCall) {
+    while (size != 0 && out) {
+        const std::size_t step = std::min(size, max_call);
+        out.write(data, static_cast<std::streamsize>(step));
+        data += step;
+        size -= step;
+    }
+}
+
+}  // namespace archiver::chunked_io
 
 namespace archiver::parallel {
 

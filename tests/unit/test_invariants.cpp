@@ -17,6 +17,8 @@
 #include "app_args.hpp"
 #include "icon_pack.hpp"
 
+#include "../../src/core/codecs.hpp"
+
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -984,6 +986,119 @@ TEST_F(InvariantWorkspace, ZipDirectoryAttributeMeansFolderForEveryOperation) {
     archiver::extract(archive, root_ / "out");
     EXPECT_TRUE(fs::is_directory(root_ / "out" / "d"));
     EXPECT_TRUE(fs::is_regular_file(root_ / "out" / "a.txt"));
+}
+
+// The writer has no ZIP64 size fields. An entry whose size does not fit 32 bits must make
+// every rewrite fail with Unsupported and leave the archive byte-for-byte as it was,
+// instead of writing the size modulo 2^32. The oversized entry is simulated: a stored
+// one-byte entry whose central record carries a ZIP64 extra claiming 2^32 + 5 bytes, which
+// reaches the same check in the writer as a real file over 4 GiB would.
+TEST_F(InvariantWorkspace, ZipRewriteRefusesSizesThatNeedZip64) {
+    std::string zip;
+    const auto put = [&](std::uint64_t value, int width) {
+        for (int i = 0; i < width; ++i) zip.push_back(static_cast<char>((value >> (8 * i)) & 0xFFU));
+    };
+    const std::string name = "big.bin";
+    const std::string data = "x";
+    put(0x04034B50U, 4);
+    put(20, 2);
+    put(0, 2);
+    put(0, 2);
+    put(0, 2);
+    put(0x21, 2);
+    put(0x8CDC1683U, 4);
+    put(data.size(), 4);
+    put(data.size(), 4);
+    put(name.size(), 2);
+    put(0, 2);
+    zip += name + data;
+    const std::size_t cd_offset = zip.size();
+    put(0x02014B50U, 4);
+    put(45, 2);
+    put(45, 2);
+    put(0, 2);
+    put(0, 2);
+    put(0, 2);
+    put(0x21, 2);
+    put(0x8CDC1683U, 4);
+    put(data.size(), 4);
+    put(0xFFFFFFFFU, 4);  // uncompressed size is in the ZIP64 extra
+    put(name.size(), 2);
+    put(12, 2);
+    put(0, 2);
+    put(0, 2);
+    put(0, 2);
+    put(0, 4);
+    put(0, 4);
+    zip += name;
+    put(0x0001U, 2);
+    put(8, 2);
+    put((1ULL << 32) + 5, 8);
+    const std::size_t cd_size = zip.size() - cd_offset;
+    put(0x06054B50U, 4);
+    put(0, 2);
+    put(0, 2);
+    put(1, 2);
+    put(1, 2);
+    put(cd_size, 4);
+    put(cd_offset, 4);
+    put(0, 2);
+    const fs::path archive = root_ / "claims-4g.zip";
+    write_bytes(archive, zip);
+
+    const auto listed = archiver::list(archive);
+    ASSERT_EQ(listed.size(), 1U);
+    ASSERT_EQ(listed[0].size, (1ULL << 32) + 5);
+
+    const fs::path extra = root_ / "extra.txt";
+    write_bytes(extra, "y");
+    const std::vector<fs::path> inputs = {extra};
+    const auto expect_unsupported = [&](const char* what, const std::function<void()>& rewrite) {
+        try {
+            rewrite();
+            ADD_FAILURE() << what << " succeeded";
+        } catch (const archiver::ArchiverError& error) {
+            EXPECT_EQ(error.kind(), archiver::ErrorKind::Unsupported) << what << ": " << error.what();
+        }
+        EXPECT_EQ(read_bytes(archive), zip) << what << " changed the archive";
+    };
+    expect_unsupported("set_comment", [&] { archiver::set_comment(archive, "note"); });
+    expect_unsupported("rename_entry", [&] { archiver::rename_entry(archive, "big.bin", "renamed.bin"); });
+    expect_unsupported("add", [&] {
+        archiver::add(archive, inputs, "", archiver::CreateOptions{archiver::Format::Zip});
+    });
+
+    // No temporary file is left beside the archive.
+    std::size_t files = 0;
+    for (const auto& entry : fs::directory_iterator(root_)) files += entry.is_regular_file() ? 1U : 0U;
+    EXPECT_EQ(files, 2U);
+}
+
+// Regression: input files over 2 GiB failed with "failed reading file" on Windows because
+// one stream call asked for more than INT_MAX bytes. Whole-buffer transfers now go in
+// bounded pieces; with a small bound, every size and bound must move exactly the same
+// bytes as a single call, and a short source must leave the stream failed.
+TEST(InvariantChunkedIo, BoundedCallsTransferTheSameBytes) {
+    std::string data(1000, '\0');
+    for (std::size_t i = 0; i < data.size(); ++i) data[i] = static_cast<char>('a' + i % 26);
+    for (const std::size_t size : {0U, 1U, 6U, 7U, 8U, 999U, 1000U}) {
+        for (const std::size_t bound : {1U, 7U, 64U, 1000U, 4096U}) {
+            std::ostringstream out;
+            archiver::chunked_io::write(out, data.data(), size, bound);
+            ASSERT_TRUE(out.good());
+            ASSERT_EQ(out.str(), data.substr(0, size)) << size << "/" << bound;
+
+            std::istringstream in(data.substr(0, size));
+            std::string back(size, '?');
+            archiver::chunked_io::read(in, back.data(), size, bound);
+            ASSERT_TRUE(in.good());
+            ASSERT_EQ(back, data.substr(0, size)) << size << "/" << bound;
+        }
+    }
+    std::istringstream too_short(data.substr(0, 10));
+    std::string back(20, '?');
+    archiver::chunked_io::read(too_short, back.data(), back.size(), 7);
+    EXPECT_FALSE(too_short.good());
 }
 
 // Regression for the parallel bzip2 writer and reader: the bytes must not depend on the
