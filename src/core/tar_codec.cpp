@@ -347,7 +347,10 @@ void TarWriter::finish() {
 void read_tar_stream(std::istream& in, const TarEntryCallback& on_entry, const Progress& p) {
     std::optional<std::string> pax_path;
     std::optional<std::uint64_t> pax_size;
-    std::optional<std::int64_t> pax_mtime;
+    // Kept as a value and a flag: GCC 11 reports -Wmaybe-uninitialized for an optional
+    // that is reset and read across iterations of the loop below.
+    std::int64_t pax_mtime = 0;
+    bool has_pax_mtime = false;
     std::optional<std::string> gnu_longname;
 
     std::array<char, kBlockSize> hdr{};
@@ -396,7 +399,14 @@ void read_tar_stream(std::istream& in, const TarEntryCallback& on_entry, const P
                 }
             }
             skip_bytes(pad);
-            if (typeflag == 'x') parse_pax_records(pax_data, pax_path, pax_size, pax_mtime);
+            if (typeflag == 'x') {
+                std::optional<std::int64_t> parsed_mtime;
+                parse_pax_records(pax_data, pax_path, pax_size, parsed_mtime);
+                if (parsed_mtime.has_value()) {
+                    pax_mtime = parsed_mtime.value();
+                    has_pax_mtime = true;
+                }
+            }
             continue;
         }
 
@@ -441,14 +451,14 @@ void read_tar_stream(std::istream& in, const TarEntryCallback& on_entry, const P
         th.mtime = raw_mtime <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
                        ? static_cast<std::int64_t>(raw_mtime)
                        : 0;
-        if (pax_mtime.has_value()) th.mtime = *pax_mtime;
+        if (has_pax_mtime) th.mtime = pax_mtime;
         // Only the permission bits survive TarWriter (mode & 07777), so narrowing is benign.
         th.mode = static_cast<std::uint32_t>(parse_octal(hdr.data() + 100, 8).value_or(0644));
         th.is_dir = (typeflag == '5') || (!th.name.empty() && th.name.back() == '/');
 
         pax_path.reset();
         pax_size.reset();
-        pax_mtime.reset();
+        has_pax_mtime = false;
         gnu_longname.reset();
 
         bool consumed = false;
