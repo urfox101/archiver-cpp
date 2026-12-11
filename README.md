@@ -2,12 +2,12 @@
 
 **Archiver** 是將 [stevenke1981/Archiver](https://github.com/stevenke1981/Archiver) 以現代 **C++20** 完全重寫並補完優化的跨平台壓縮檔管理工具與命令列套件，支援 **Linux x86_64** 與 **Windows x86_64**。Windows 版將壓縮函式庫與 MinGW 執行期靜態連結，使用 Windows 系統 UCRT。
 
-## 安裝 v1.2.1
+## 安裝 v1.4.0
 
-從 [GitHub Release](https://github.com/urfox101/archiver-cpp/releases/tag/v1.2.1) 下載適用的安裝檔與 `SHA256SUMS.txt`。
+從 [GitHub Release](https://github.com/urfox101/archiver-cpp/releases/tag/v1.4.0) 下載適用的安裝檔與 `SHA256SUMS.txt`。
 
-- **Windows x64** — 執行 `archiver-cpp-1.2.1-windows-x64-setup.exe`。安裝程式會先解除安裝已登錄的舊版 Archiver，再將 `archiver.exe`、`rarc.exe` 與預設 SVG 圖示主題（`themes\default`）安裝至目前帳戶的 `%LOCALAPPDATA%\Programs\archiver`。移除先前安裝於所有使用者的版本時，Windows 可能要求管理員同意。可從開始功能表開啟 **Archiver**，或透過「已安裝的應用程式」解除安裝。
-- **Ubuntu 22.04 amd64** — 在下載目錄執行 `sudo apt install ./archiver-cpp_1.2.1_amd64.deb`。安裝後，執行 `rarc --version` 確認版本，或用 `rarc --help` 查看指令。解除安裝可執行 `sudo apt remove archiver-cpp`。
+- **Windows x64** — 執行 `archiver-cpp-1.4.0-windows-x64-setup.exe`。安裝程式會先解除安裝已登錄的舊版 Archiver，再將 `archiver.exe`、`rarc.exe` 與預設 SVG 圖示主題（`themes\default`）安裝至目前帳戶的 `%LOCALAPPDATA%\Programs\archiver`。移除先前安裝於所有使用者的版本時，Windows 可能要求管理員同意。可從開始功能表開啟 **Archiver**，或透過「已安裝的應用程式」解除安裝。
+- **Ubuntu 22.04 amd64** — 在下載目錄執行 `sudo apt install ./archiver-cpp_1.4.0_amd64.deb`。安裝後，執行 `rarc --version` 確認版本，或用 `rarc --help` 查看指令。解除安裝可執行 `sudo apt remove archiver-cpp`。
 
 ### 在 Windows 檔案總管使用
 
